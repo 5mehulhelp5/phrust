@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -14,6 +15,16 @@ use phrust_proto::PhpRequest;
 use tokio::net::TcpListener;
 
 use crate::pool::Pool;
+use crate::resolve::{Resolution, resolve};
+
+/// What the server serves.
+#[derive(Debug, Clone)]
+pub struct Site {
+    /// Document root. When absent, every request runs the child's fixed handler.
+    pub docroot: Option<PathBuf>,
+    /// Front controller filename, relative to the document root.
+    pub index: String,
+}
 
 /// Failures that stop the server.
 #[derive(Debug, thiserror::Error)]
@@ -24,17 +35,18 @@ pub enum MasterError {
 }
 
 /// Serves HTTP/1 until the process is stopped.
-pub async fn serve(listen: SocketAddr, pool: Arc<Pool>) -> Result<(), MasterError> {
+pub async fn serve(listen: SocketAddr, pool: Arc<Pool>, site: Site) -> Result<(), MasterError> {
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(%listen, "phrust listening");
 
     loop {
         let (stream, peer) = listener.accept().await?;
         let pool = Arc::clone(&pool);
+        let site = site.clone();
         let remote_addr = peer.ip().to_string();
         tokio::spawn(async move {
             let service = service_fn(move |request| {
-                handle(request, Arc::clone(&pool), remote_addr.clone())
+                handle(request, Arc::clone(&pool), site.clone(), remote_addr.clone())
             });
             if let Err(error) = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
@@ -46,13 +58,49 @@ pub async fn serve(listen: SocketAddr, pool: Arc<Pool>) -> Result<(), MasterErro
     }
 }
 
+fn not_found() -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header("content-type", "text/plain; charset=utf-8")
+        .body(Full::new(Bytes::from_static(b"404 Not Found")))
+        .expect("response is well formed")
+}
+
 async fn handle(
     request: Request<Incoming>,
     pool: Arc<Pool>,
+    site: Site,
     remote_addr: String,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().as_str().to_owned();
     let uri = request.uri().path().to_owned();
+
+    // Decide what this path means before reading a body: a static file or a
+    // refusal never needs one.
+    let (script_filename, script_name, path_info) = match &site.docroot {
+        None => (String::new(), String::new(), String::new()),
+        Some(docroot) => match resolve(docroot, &uri, &site.index) {
+            Resolution::NotFound => return Ok(not_found()),
+            Resolution::Static { path } => {
+                return Ok(match tokio::fs::read(&path).await {
+                    Ok(bytes) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", crate::statics::content_type(&path))
+                        .body(Full::new(Bytes::from(bytes)))
+                        .expect("response is well formed"),
+                    Err(error) => {
+                        tracing::warn!(%error, path = %path.display(), "static read failed");
+                        not_found()
+                    }
+                });
+            }
+            Resolution::Script {
+                path,
+                script_name,
+                path_info,
+            } => (path.display().to_string(), script_name, path_info),
+        },
+    };
     let query = request.uri().query().unwrap_or_default().to_owned();
     let headers = request
         .headers()
@@ -77,6 +125,9 @@ async fn handle(
         headers,
         body,
         remote_addr,
+        script_filename,
+        script_name,
+        path_info,
     };
 
     match pool.dispatch(php_request).await {

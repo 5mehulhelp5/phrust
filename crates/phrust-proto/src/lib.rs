@@ -46,6 +46,15 @@ pub struct PhpRequest {
     pub body: Vec<u8>,
     /// Peer address, surfaced to PHP as `REMOTE_ADDR`.
     pub remote_addr: String,
+    /// Absolute path of the script to execute.
+    ///
+    /// Empty when the server runs a single fixed handler, in which case the
+    /// child uses its configured one.
+    pub script_filename: String,
+    /// Value for `SCRIPT_NAME`, as the client addressed it.
+    pub script_name: String,
+    /// Value for `PATH_INFO`; empty when the script was addressed directly.
+    pub path_info: String,
 }
 
 /// A message in either direction.

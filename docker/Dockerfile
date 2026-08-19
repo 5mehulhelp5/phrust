@@ -8,6 +8,19 @@ RUN dnf -y install \
         gcc make git curl-minimal procps-ng \
     && dnf clean all
 
+# Extensions real applications need. Symfony wants dom/mbstring/intl/pdo;
+# WordPress wants mysqli and gd. These also make the warm-request model work
+# harder: every extension is another place per-request module state can hide.
+RUN dnf -y install \
+        php-pdo php-mysqlnd php-mbstring php-xml php-intl php-gd \
+        php-sodium php-bcmath php-process php-pecl-zip \
+        mariadb sqlite unzip \
+    && dnf clean all
+
+RUN curl -sS https://getcomposer.org/installer -o /tmp/composer-setup.php \
+    && php /tmp/composer-setup.php --install-dir=/usr/local/bin --filename=composer \
+    && rm /tmp/composer-setup.php
+
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH

@@ -44,6 +44,27 @@ enum Outcome {
     Abort,
 }
 
+/// Decides which script this request runs, refusing anything outside the root.
+fn resolve_script(request: &PhpRequest, config: &ZygoteConfig) -> Option<std::path::PathBuf> {
+    if request.script_filename.is_empty() {
+        // Single-handler mode: the master names no script.
+        return Some(config.handler_script.clone());
+    }
+    let script = std::path::PathBuf::from(&request.script_filename)
+        .canonicalize()
+        .ok()?;
+    match &config.docroot {
+        // Defence in depth: the master already refused anything outside the
+        // root, and the child refuses it a second time.
+        Some(docroot) => docroot
+            .canonicalize()
+            .ok()
+            .filter(|root| script.starts_with(root))
+            .map(|_| script),
+        None => None,
+    }
+}
+
 fn read_request(stream: &mut UnixStream) -> Option<PhpRequest> {
     let mut header = [0u8; HEADER_LEN];
     stream.read_exact(&mut header).ok()?;
@@ -61,6 +82,25 @@ fn respond(
     config: &ZygoteConfig,
     exiting: bool,
 ) -> Outcome {
+    // The master resolved which script to run. Validate it anyway: the child
+    // should not execute a path outside the document root even if the master
+    // asks it to, because that check is cheap and the consequence is arbitrary
+    // code execution.
+    let script = match resolve_script(request, config) {
+        Some(script) => script,
+        None => {
+            let _ = stream.write_all(&encode(&Frame::ResponseHead {
+                status: 404,
+                headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
+            }));
+            let _ = stream.write_all(&encode(&Frame::ResponseChunk(b"404 Not Found".to_vec())));
+            let _ = stream.write_all(&encode(&Frame::ResponseEnd {
+                child_exiting: exiting,
+            }));
+            return if exiting { Outcome::Exit } else { Outcome::Continue };
+        }
+    };
+
     let http = phrust_php::HttpRequest {
         method: request.method.clone(),
         uri: request.uri.clone(),
@@ -68,6 +108,8 @@ fn respond(
         headers: request.headers.clone(),
         body: request.body.clone(),
         remote_addr: request.remote_addr.clone(),
+        script_name: request.script_name.clone(),
+        path_info: request.path_info.clone(),
     };
 
     // On its last request the child runs PHP's full shutdown, so sessions are
@@ -79,7 +121,7 @@ fn respond(
         phrust_php::RequestEnd::Reuse
     };
 
-    let served = match phrust_php::serve(&http, &config.handler_script, end) {
+    let served = match phrust_php::serve(&http, &script, end) {
         Ok(served) => served,
         Err(error) => {
             // phrust itself failed - an unresolvable script path, say. PHP

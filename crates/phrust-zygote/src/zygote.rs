@@ -13,8 +13,10 @@ pub struct ZygoteConfig {
     pub ini: String,
     /// Script executed once, before any fork. Its state is what children inherit.
     pub boot_script: Option<PathBuf>,
-    /// Script executed for each request.
+    /// Script executed for each request in single-handler mode.
     pub handler_script: PathBuf,
+    /// Document root, when the master resolves scripts per request.
+    pub docroot: Option<PathBuf>,
     /// Unix socket children accept connections on.
     pub socket_path: PathBuf,
     /// Number of children kept alive.
@@ -55,6 +57,9 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
         .handler_script
         .canonicalize()
         .map_err(ZygoteError::Socket)?;
+    if let Some(docroot) = &config.docroot {
+        config.docroot = Some(docroot.canonicalize().map_err(ZygoteError::Socket)?);
+    }
 
     let engine = Interpreter::boot(&config.ini)?;
     let mut request = engine.begin_request()?;

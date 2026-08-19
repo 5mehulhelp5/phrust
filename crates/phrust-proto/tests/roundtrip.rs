@@ -18,6 +18,9 @@ proptest! {
             headers: vec![("host".into(), "localhost".into())],
             body,
             remote_addr: "10.0.0.1".into(),
+            script_filename: "/srv/app/index.php".into(),
+            script_name: "/index.php".into(),
+            path_info: "/blog/post".into(),
         });
 
         let wire = encode(&frame);
@@ -53,6 +56,9 @@ fn truncated_payload_is_an_error_not_a_panic() {
         headers: vec![("content-type".into(), "application/json".into())],
         body: vec![1, 2, 3, 4, 5, 6, 7, 8],
         remote_addr: "10.0.0.1".into(),
+        script_filename: "/srv/app/index.php".into(),
+        script_name: "/index.php".into(),
+        path_info: String::new(),
     }));
     assert!(decode(&wire[HEADER_LEN..wire.len() - 4]).is_err());
 }

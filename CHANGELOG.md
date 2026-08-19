@@ -113,3 +113,22 @@ concurrent load fails exactly the two requests they were serving and no others.
   `function` or `class` in the handler fatals with "Cannot redeclare" from the
   second request. Declarations belong in the boot script. The default
   `requests_per_child=1` is immune, and both halves are now tested.
+
+### Document root
+
+- New `--docroot` and `--index` options: request paths resolve against a
+  document root, so secondary entry points (`/wp-admin/index.php`) and static
+  assets work, and unknown paths fall through to the front controller with
+  `PATH_INFO` set — the `try_files ... /index.php` behaviour frameworks expect.
+  `--handler` remains for single-entry-point services.
+- Static files are served by the master and never reach PHP. Content types come
+  from an allow-list; unknown types are `application/octet-stream`, never
+  guessed as `text/html`.
+- Resolution is the security boundary and is tested as one: traversal refused on
+  the decoded, component-split path (so `%2e%2e%2f` is caught, which string
+  matching misses), NUL bytes refused, dotfiles invisible, and symlinks followed
+  then checked against the real root.
+- Fixed an inconsistency found by the symlink test: a path that existed but
+  resolved outside the document root fell through to the front controller
+  instead of being refused, while `../` was refused. Both are refused now.
+- Documented in [serving applications](docs/serving-applications.md).

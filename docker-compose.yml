@@ -11,7 +11,22 @@ services:
     user: "${PHRUST_UID:-1000}:${PHRUST_GID:-1000}"
     ports:
       - "8080:8080"
+    depends_on:
+      - db
+
+  # For WordPress, which needs a real database. Symfony's test app uses SQLite
+  # and does not touch this.
+  db:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: phrust
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: wordpress
+    volumes:
+      - db-data:/var/lib/mysql
 
 volumes:
+  db-data:
   cargo-registry:
   target:

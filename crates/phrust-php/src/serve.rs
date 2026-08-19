@@ -24,6 +24,10 @@ pub struct HttpRequest {
     pub body: Vec<u8>,
     /// Peer address, for `REMOTE_ADDR`.
     pub remote_addr: String,
+    /// Value for `SCRIPT_NAME`, or empty to derive it from the script's name.
+    pub script_name: String,
+    /// Value for `PATH_INFO`; empty when the script was addressed directly.
+    pub path_info: String,
 }
 
 /// Translates a header name to its CGI `$_SERVER` key.
@@ -74,10 +78,14 @@ pub fn serve(
     let script_path = script
         .to_str()
         .ok_or_else(|| PhpError::Path(script.display().to_string()))?;
-    let script_name = script
-        .file_name()
-        .map(|name| format!("/{}", name.to_string_lossy()))
-        .unwrap_or_else(|| "/index.php".to_owned());
+    let script_name = if request.script_name.is_empty() {
+        script
+            .file_name()
+            .map(|name| format!("/{}", name.to_string_lossy()))
+            .unwrap_or_else(|| "/index.php".to_owned())
+    } else {
+        request.script_name.clone()
+    };
     let document_root = script
         .parent()
         .map(|dir| dir.display().to_string())
@@ -100,7 +108,11 @@ pub fn serve(
         ("REQUEST_URI".to_owned(), request_uri),
         ("QUERY_STRING".to_owned(), request.query.clone()),
         ("SCRIPT_NAME".to_owned(), script_name.clone()),
-        ("PHP_SELF".to_owned(), script_name),
+        // PHP_SELF is SCRIPT_NAME plus PATH_INFO, which is what routers read.
+        (
+            "PHP_SELF".to_owned(),
+            format!("{script_name}{}", request.path_info),
+        ),
         ("SCRIPT_FILENAME".to_owned(), script_path.to_owned()),
         ("DOCUMENT_ROOT".to_owned(), document_root),
         ("SERVER_PROTOCOL".to_owned(), "HTTP/1.1".to_owned()),
@@ -113,6 +125,9 @@ pub fn serve(
         ("REMOTE_ADDR".to_owned(), request.remote_addr.clone()),
         ("GATEWAY_INTERFACE".to_owned(), "CGI/1.1".to_owned()),
     ];
+    if !request.path_info.is_empty() {
+        server_vars.push(("PATH_INFO".to_owned(), request.path_info.clone()));
+    }
     for (name, value) in &request.headers {
         server_vars.push((cgi_key(name), value.clone()));
     }

@@ -28,9 +28,15 @@ enum Command {
         /// Script executed once, before any fork.
         #[arg(long)]
         boot: Option<PathBuf>,
-        /// Script executed for each request.
+        /// Script executed for every request. Use this or --docroot.
+        #[arg(long, required_unless_present = "docroot", conflicts_with = "docroot")]
+        handler: Option<PathBuf>,
+        /// Document root to serve, resolving scripts and static files per request.
         #[arg(long)]
-        handler: PathBuf,
+        docroot: Option<PathBuf>,
+        /// Front controller inside the document root.
+        #[arg(long, default_value = "index.php")]
+        index: String,
         /// Number of children.
         #[arg(long, default_value_t = 4)]
         children: usize,
@@ -50,6 +56,9 @@ enum Command {
         /// Script executed for each request.
         #[arg(long)]
         handler: PathBuf,
+        /// Document root, when the master resolves scripts per request.
+        #[arg(long)]
+        docroot: Option<PathBuf>,
         /// Number of children.
         #[arg(long)]
         children: usize,
@@ -75,6 +84,7 @@ fn main() {
             socket,
             boot,
             handler,
+            docroot,
             children,
             requests_per_child,
         } => {
@@ -82,6 +92,7 @@ fn main() {
                 ini: String::new(),
                 boot_script: boot,
                 handler_script: handler,
+                docroot,
                 socket_path: socket,
                 children,
                 requests_per_child,
@@ -95,19 +106,32 @@ fn main() {
             listen,
             boot,
             handler,
+            docroot,
+            index,
             children,
             requests_per_child,
-        } => serve(listen, boot, handler, children, requests_per_child),
+        } => serve(listen, boot, handler, docroot, index, children, requests_per_child),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     listen: SocketAddr,
     boot: Option<PathBuf>,
-    handler: PathBuf,
+    handler: Option<PathBuf>,
+    docroot: Option<PathBuf>,
+    index: String,
     children: usize,
     requests_per_child: u32,
 ) {
+    // In document-root mode the child still needs a handler for the frames the
+    // master sends with no script named; the front controller is the right one.
+    let handler = handler.unwrap_or_else(|| {
+        docroot
+            .as_ref()
+            .expect("clap requires one of --handler or --docroot")
+            .join(&index)
+    });
     let socket = std::env::temp_dir().join(format!("phrust-{}.sock", std::process::id()));
 
     let mut args: Vec<std::ffi::OsString> = vec![
@@ -121,6 +145,10 @@ fn serve(
         "--requests-per-child".into(),
         requests_per_child.to_string().into(),
     ];
+    if let Some(docroot) = &docroot {
+        args.push("--docroot".into());
+        args.push(docroot.clone().into());
+    }
     if let Some(boot) = boot {
         args.push("--boot".into());
         args.push(boot.into());
@@ -153,7 +181,11 @@ fn serve(
         .build()
         .expect("tokio runtime");
 
-    let result = runtime.block_on(phrust_master::serve(listen, pool));
+    let site = phrust_master::Site {
+        docroot: docroot.clone(),
+        index,
+    };
+    let result = runtime.block_on(phrust_master::serve(listen, pool, site));
 
     supervisor.stop();
 
