@@ -77,3 +77,14 @@ concurrent load fails exactly the two requests they were serving and no others.
   of which immediately caught `curl` silently dropping every array parameter
   through URL globbing.
 - Documented in [differential testing](docs/internals/differential-testing.md).
+
+### Memory
+
+- Copy-on-write sharing measured at **86.8%** across a zygote and eight
+  children holding an ~80 MB application heap, against spec §14.2's 40% kill
+  criterion. `crates/phrust/tests/memory.rs` fails the build if it regresses.
+- For comparison, eight independent PHP processes booting the same application
+  share 14% — libraries and opcache SHM only. Same apparent footprint
+  (773 MB vs 772 MB Σ RSS), **6.5× the real cost** (669 MB vs 102 MB Σ PSS).
+- Documented in [memory](docs/internals/memory.md), including what erodes
+  sharing over a child's lifetime.

@@ -29,6 +29,24 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — copy-on-write sharing
+
+Fixture: `fixtures/memory/boot.php`, ~80 MB of live heap (60,000 objects plus a
+20,000-entry service map), which is the shape a framework bootstrap leaves
+behind.
+
+| | Σ RSS | **Σ PSS** | sharing |
+|---|---|---|---|
+| 8 independent PHP processes, each booting the app | 773 MB | **669 MB** | 14% |
+| phrust: zygote + 8 children | 772 MB | **102 MB** | **86.8%** |
+
+Identical apparent footprint; **6.5× less real memory**. Each additional warm
+child costs about 10 MB rather than 83 MB.
+
+Spec §14.2's kill criterion was 40% sharing. Measured 86.8%, with every child
+having served traffic. See [memory](internals/memory.md) for why PSS is the only
+honest metric and what erodes sharing over time.
+
 ### What this does NOT show
 
 Being explicit, because a 100× headline invites over-reading:
@@ -47,3 +65,6 @@ Being explicit, because a 100× headline invites over-reading:
 - **Nothing is compared against FrankenPHP or php-fpm yet** (plan Task 20).
   Until that exists, no claim about being faster than the alternatives is
   supported by anything here.
+- **The memory comparison is against independent PHP processes, not php-fpm.**
+  fpm workers are also independent processes that each boot the application, so
+  the shape is right, but fpm's own overhead is not in the number.
