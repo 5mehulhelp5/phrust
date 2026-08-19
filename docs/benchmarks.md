@@ -29,6 +29,69 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — Magento against nginx + php-fpm
+
+The comparison that matters, and phrust loses it.
+
+**Setup.** Magento 2.4-develop, 222 modules, DI compiled, opcache warm, full page
+cache on, storefront homepage (27 KB). Four workers on each side —
+`pm.max_children = 4` for php-fpm, `--children 4 --requests-per-child 1` for
+phrust. `ab -k -c4 -n400`, three repetitions, medians reported.
+
+| | req/s | p50 | p99 | runs |
+|---|---|---|---|---|
+| **nginx + php-fpm** | **482** | **8 ms** | **9 ms** | 482, 484, 308 |
+| phrust, warm zygote | 270 | 15 ms | 17 ms | 270, 263, 283 |
+| phrust, cold | 242 | 16 ms | 19 ms | 238, 250, 242 |
+
+**nginx + php-fpm is about 1.8× faster than phrust.**
+
+Warm boot is worth roughly **12%** (270 vs 242), and the runs do not overlap, so
+that difference is real — but it is a fraction of what an earlier single-run
+measurement suggested. See [warm boot](warm-boot.md).
+
+### Memory, measured in the same runs
+
+| | processes | Σ RSS | Σ PSS | sharing |
+|---|---|---|---|---|
+| nginx + php-fpm | 4 | 250 MB | **89 MB** | 64.2% |
+| phrust, warm zygote | 5 | 311 MB | **80 MB** | 74.3% |
+
+Essentially a tie, and this is the second expectation the measurement broke.
+php-fpm workers share **64%** on Magento, because Magento's opcache segment is
+large and shared by every worker. The 86.8%-versus-14% gap measured on
+`fixtures/memory/` was on a fixture whose heap is pure PHP objects with no
+opcache contribution — not representative of a real application.
+
+(The 17 MB reported for phrust cold is not an advantage. With
+`requests_per_child = 1` and no boot script, children are recycled constantly, so
+an instantaneous sample catches short-lived processes. It measures churn, not
+resident cost.)
+
+### Why phrust is behind, and what is not built yet
+
+Per request, phrust does work php-fpm does not:
+
+- **`fork()` on the critical path**, of a zygote holding ~300 MB of booted
+  Magento. The pre-forked ready pool exists to move this off the hot path. **Not
+  built** (plan Task 12).
+- **A fresh unix connection per request** to the worker socket. Connection
+  pooling. **Not built** (plan Task 13).
+- One IPC hop, which threads-in-one-process designs avoid.
+
+So this is unoptimised phrust against a mature server, and the two missing
+pieces are exactly the ones deferred as optimisations. That accounts for some of
+the gap. It does not excuse the number, and the number is what stands until
+those are built and re-measured.
+
+### What this does not measure
+
+- Concurrency of 4 against 4 workers. phrust's crash isolation and the
+  behaviour of both under overload are not exercised here.
+- One cached page. An uncached Magento request is far heavier and the balance
+  may differ.
+- FrankenPHP is still not in this comparison.
+
 ## 2026-08-19 — copy-on-write sharing
 
 Fixture: `fixtures/memory/boot.php`, ~80 MB of live heap (60,000 objects plus a

@@ -15,6 +15,22 @@ worth, measured, including where it is worth nothing.
 
 That is the design doing exactly what it claims.
 
+## Measure it under load, not with a stopwatch
+
+Every sequential measurement below understates warm boot, and one of them
+reversed a conclusion. Serially, one worker boots while the others idle and the
+client never sees it. Under concurrency every worker boots on every request, so
+the cost stops being latency you can hide and becomes throughput you do not
+have.
+
+On Magento with four workers and `ab -k -c4`, warm boot is worth about **12%**
+throughput (270 vs 242 req/s, three runs each, non-overlapping). Measured one
+request at a time it looked like 1 ms — nothing.
+
+An intermediate single run suggested +48% and a p99 collapse from 44 ms to
+15 ms. That was noise: a 300-request run reversed its own ordering on repeat.
+Three runs of 400 with medians is the minimum that says anything.
+
 ## On Symfony Demo it saves nothing
 
 Symfony 8.1 demo, `APP_ENV=prod`, opcache warm, four workers,
@@ -55,8 +71,10 @@ That is Magento's shape, not Symfony Demo's. Magento is the case this project
 was started for, and it is the one that has to be measured before any claim
 about warm boot is worth making.
 
-**Until that measurement exists, phrust's honest position is: correct, crash
-isolated, memory efficient — and no faster than php-fpm on a small Symfony app.**
+**Magento has now been measured**, and warm boot is worth about 12% there under
+load — real, but far from the order-of-magnitude the fixture suggested. phrust
+as a whole remains about 1.8× slower than nginx + php-fpm on Magento; see
+[benchmarks](benchmarks.md).
 
 ## The adapter
 

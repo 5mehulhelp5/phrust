@@ -13,8 +13,9 @@ RUN dnf -y install \
 # harder: every extension is another place per-request module state can hide.
 RUN dnf -y install \
         php-pdo php-mysqlnd php-mbstring php-xml php-intl php-gd \
-        php-sodium php-bcmath php-process php-pecl-zip \
+        php-sodium php-bcmath php-process php-pecl-zip php-soap php-ftp \
         mariadb sqlite unzip \
+        nginx httpd-tools \
     && dnf clean all
 
 RUN curl -sS https://getcomposer.org/installer -o /tmp/composer-setup.php \

@@ -13,18 +13,33 @@ services:
       - "8080:8080"
     depends_on:
       - db
+      - search
 
-  # For WordPress, which needs a real database. Symfony's test app uses SQLite
-  # and does not touch this.
+  # Magento needs a database and a search engine; its installer refuses to run
+  # without both. Symfony's test apps use SQLite and touch neither.
   db:
     image: mariadb:11
     environment:
       MARIADB_ROOT_PASSWORD: phrust
-      MARIADB_DATABASE: wordpress
-      MARIADB_USER: wordpress
-      MARIADB_PASSWORD: wordpress
+      MARIADB_DATABASE: magento
+      MARIADB_USER: magento
+      MARIADB_PASSWORD: magento
     volumes:
       - db-data:/var/lib/mysql
+    command: >
+      --max_allowed_packet=64M
+      --innodb-buffer-pool-size=512M
+
+  search:
+    image: opensearchproject/opensearch:2
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "true"
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: phrustOpenSearch1!
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
 
 volumes:
   db-data:
