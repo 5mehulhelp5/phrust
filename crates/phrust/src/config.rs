@@ -38,7 +38,7 @@ pub struct Server {
 }
 
 /// `[php]`
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Php {
     /// Document root to serve. Use this or `handler`.
@@ -100,6 +100,22 @@ fn default_requests_per_child() -> u32 {
     1
 }
 
+impl Default for Php {
+    /// Serde's field defaults apply only when deserializing, so a derived
+    /// `Default` would leave `index` empty — and an empty front controller name
+    /// makes every path resolve to the document root directory itself, which is
+    /// not a file, so every request 404s.
+    fn default() -> Self {
+        Self {
+            docroot: None,
+            index: default_index(),
+            handler: None,
+            boot: None,
+            ini: String::new(),
+        }
+    }
+}
+
 impl Default for Server {
     fn default() -> Self {
         Self {
@@ -153,6 +169,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_defaults_used_without_a_config_file_are_the_same_as_with_one() {
+        // Regression: `Php` derived Default, so running without --config left
+        // the front controller name empty and every request 404'd, while a
+        // config file that set nothing worked fine.
+        let defaults = Config::default();
+        let from_file = Config::parse("[php]\ndocroot = \"/srv/app\"\n").expect("parses");
+
+        assert_eq!(defaults.php.index, "index.php");
+        assert_eq!(defaults.php.index, from_file.php.index);
+        assert_eq!(defaults.pool.children, from_file.pool.children);
+        assert_eq!(
+            defaults.pool.requests_per_child,
+            from_file.pool.requests_per_child
+        );
+        assert_eq!(defaults.routing.discover, from_file.routing.discover);
+        assert_eq!(defaults.server.listen, from_file.server.listen);
+    }
 
     #[test]
     fn a_minimal_file_gets_sensible_defaults() {
