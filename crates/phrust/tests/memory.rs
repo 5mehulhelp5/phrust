@@ -222,6 +222,37 @@ fn children_share_most_of_their_memory() {
     );
 }
 
+/// The zygote's own pid: the worker process whose parent is the master.
+fn zygote_of(master: u32) -> Option<u32> {
+    worker_pids_of(master).into_iter().find(|pid| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                // ppid is the fourth field, after a comm that may contain spaces.
+                let tail = stat.rsplit_once(')').map(|(_, rest)| rest)?;
+                tail.split_whitespace().nth(1)?.parse::<u32>().ok()
+            })
+            .is_some_and(|ppid| ppid == master)
+    })
+}
+
+/// The zygote's PSS in kB, retrying briefly.
+///
+/// `/proc/<pid>/smaps_rollup` can read back empty for a process the kernel is
+/// mid-way through accounting, and under the load of a full test run that is
+/// frequent enough to matter.
+fn zygote_pss(master: u32) -> u64 {
+    for _ in 0..20 {
+        if let Some(pss) = zygote_of(master).and_then(memory_of).map(|(_, pss)| pss) {
+            if pss > 0 {
+                return pss;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    0
+}
+
 /// Total PSS of one server's worker tree, in kB.
 fn tree_pss(master: u32) -> u64 {
     worker_pids_of(master)
@@ -239,7 +270,7 @@ fn the_default_pool_does_not_grow_for_any_request_shape() {
     // covered $_SERVER looked complete against plain requests.
     const WARMUP: usize = 200;
     const SAMPLE: usize = 800;
-    const MAX_GROWTH_KB: u64 = 1024;
+    const MAX_GROWTH_KB: u64 = 512;
 
     let port = 18122;
     let mut server = start_pool(port, "1");
@@ -247,25 +278,40 @@ fn the_default_pool_does_not_grow_for_any_request_shape() {
     for _ in 0..WARMUP {
         let _ = get_rich(port);
     }
-    let before = tree_pss(server.id());
+
+    // Measure the ZYGOTE, not the whole tree. At requests_per_child = 1
+    // children fork and exit continuously, so the tree's total PSS at any
+    // instant depends on how many exist and how warm they are - several
+    // megabytes of sampling noise that would swamp the signal, and which made
+    // an earlier version of this test pass alone and fail in the suite. The
+    // zygote never serves a request, so anything accumulating in the server
+    // rather than in a short-lived child shows up there, and nothing else does.
+    let before = zygote_pss(server.id());
+    let processes_before = worker_pids_of(server.id()).len();
+
     for _ in 0..SAMPLE {
         let _ = get_rich(port);
     }
-    let after = tree_pss(server.id());
+
+    let after = zygote_pss(server.id());
+    let processes_after = worker_pids_of(server.id()).len();
 
     server.kill().ok();
     server.wait().ok();
 
     let growth = after.saturating_sub(before);
     println!(
-        "  default pool: {before} kB -> {after} kB over {SAMPLE} rich requests          ({:.2} kB/request)",
-        growth as f64 / SAMPLE as f64
+        "  zygote {before} kB -> {after} kB over {SAMPLE} rich requests; processes {processes_before} -> {processes_after}"
     );
-    assert!(before > 0, "no worker tree was measured");
+    assert!(before > 0, "the zygote was not measured");
     assert!(
         growth < MAX_GROWTH_KB,
-        "the default pool grew {growth} kB over {SAMPLE} requests          ({:.2} kB/request)",
-        growth as f64 / SAMPLE as f64
+        "the zygote grew {growth} kB over {SAMPLE} requests"
+    );
+    // Children that are never reaped would accumulate here.
+    assert!(
+        processes_after <= processes_before + 2,
+        "the worker tree grew from {processes_before} to {processes_after} processes"
     );
 }
 
