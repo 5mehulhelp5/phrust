@@ -436,3 +436,65 @@ fn killing_the_master_takes_the_whole_worker_tree_with_it() {
         remaining - baseline
     );
 }
+
+#[test]
+fn a_handler_declaring_functions_needs_the_default_recycling() {
+    // A documented constraint, kept honest by a test.
+    //
+    // A reused child executes the handler file again with PHP's function table
+    // still populated, so a top-level `function` or `class` fatals with
+    // "Cannot redeclare" from the second request onwards. With the default
+    // requests_per_child=1 each child runs the handler exactly once, so it
+    // cannot happen. See docs/internals/warm-request-mechanism.md.
+    let handler = workspace("fixtures/resilience/redeclare.php");
+
+    // Default recycling: every request succeeds.
+    let port = 18108;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve", "--listen", &format!("127.0.0.1:{port}"),
+            "--handler", &handler, "--children", "2", "--requests-per-child", "1",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port, "/").0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let recycled: Vec<u16> = (0..8).map(|_| get(port, "/").0).collect();
+    server.kill().ok();
+    server.wait().ok();
+
+    assert!(
+        recycled.iter().all(|status| *status == 200),
+        "with requests_per_child=1 a declaring handler must always work: {recycled:?}"
+    );
+
+    // Reused children: the second request on a child hits the redeclaration.
+    let port = 18109;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve", "--listen", &format!("127.0.0.1:{port}"),
+            "--handler", &handler, "--children", "1", "--requests-per-child", "0",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port, "/").0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let reused: Vec<(u16, String)> = (0..4).map(|_| get(port, "/")).collect();
+    server.kill().ok();
+    server.wait().ok();
+
+    let failures: Vec<&(u16, String)> = reused.iter().filter(|(status, _)| *status != 200).collect();
+    assert!(
+        !failures.is_empty(),
+        "if this passes, reused children no longer hit redeclaration and the \
+         constraint documented in warm-request-mechanism.md is obsolete: {reused:?}"
+    );
+    assert!(
+        failures.iter().any(|(_, body)| body.contains("redeclare")),
+        "the failure must name the redeclaration, so the cause is obvious: {failures:?}"
+    );
+}

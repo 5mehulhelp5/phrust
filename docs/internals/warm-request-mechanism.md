@@ -121,6 +121,29 @@ it gives fully correct PHP semantics, and it costs about a millisecond.
 
 Honest list, since a partial fix presented as complete is worse than no fix:
 
+- **The handler file must be re-executable.** This is the sharp one. A reused
+  child executes the handler again with PHP's function and class tables still
+  populated, so a top-level `function` or `class` declaration fatals with
+  *"Cannot redeclare"* from the second request onwards:
+
+  ```php
+  // Fine under php-fpm. Fatals on request 2 of a reused phrust child.
+  function helper(): string { return 'ok'; }
+  echo helper();
+  ```
+
+  Declarations belong in the boot script, where they run once before any fork.
+  Ordinary entry points are usually safe — Magento's `pub/index.php` and
+  WordPress's `index.php` declare nothing at top level, and `require_once`
+  guards the files they pull in — but anything that does declare will break.
+
+  This is the constraint FrankenPHP avoids by requiring a worker *script* that
+  declares once and then loops over a closure. phrust re-executes the file
+  instead, which needs no PHP-side runtime at all; the cost is this rule.
+
+  `requests_per_child = 1`, the default, is immune: each child runs the handler
+  exactly once. `crates/phrust/tests/resilience.rs` tests both halves.
+
 - **Shutdown functions and destructors do not run.** Applications relying on
   `register_shutdown_function()` for flushing or logging will not see it fire.
 - **Other module state is not reset.** Sessions were the dangerous instance and

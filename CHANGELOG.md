@@ -99,3 +99,17 @@ concurrent load fails exactly the two requests they were serving and no others.
   rather than a server bug.
 - Files are deliberately not reported: an inherited log file is harmless.
 - Added [troubleshooting](docs/troubleshooting.md).
+
+### Browser demo
+
+- Added `fixtures/demo/`: a live dashboard served by phrust, showing the boot id
+  holding steady while child pids change, the worker tree's RSS/PSS and
+  copy-on-write sharing read straight from `/proc`, a session counter, and forms
+  exercising `$_GET`, `$_POST` and file upload. `docker compose run --rm
+  --service-ports dev cargo run --release -p phrust -- serve --boot
+  fixtures/demo/boot.php --handler fixtures/demo/app.php` then open port 8080.
+- Documented a constraint the demo uncovered: a reused child re-executes the
+  handler file with PHP's function table still populated, so a top-level
+  `function` or `class` in the handler fatals with "Cannot redeclare" from the
+  second request. Declarations belong in the boot script. The default
+  `requests_per_child=1` is immune, and both halves are now tested.

@@ -1,4 +1,36 @@
-# Demo: watch a bootstrap happen once
+# Demos
+
+## In a browser
+
+A live dashboard, served by phrust itself:
+
+```bash
+docker compose run --rm --service-ports dev \
+  cargo run --release -p phrust -- serve \
+    --listen 0.0.0.0:8080 \
+    --boot fixtures/demo/boot.php \
+    --handler fixtures/demo/app.php \
+    --children 4 \
+    --requests-per-child 0
+```
+
+Then open <http://localhost:8080>.
+
+Reload a few times and watch the two numbers that matter: the **boot id never
+changes** while the **child pid does**. One bootstrap, many workers.
+
+The page reads everything live from the running process, including the worker
+tree's memory straight out of `/proc` — so the copy-on-write sharing figure is
+measured on the spot, not quoted from a benchmark. There are forms for GET,
+POST and file upload so you can watch the superglobals fill in, and a session
+counter that is yours alone.
+
+Note it runs with `--requests-per-child 0` so children stay warm and the
+per-child counters move. The helper functions live in `boot.php`, not the
+handler — see [the warm request mechanism](internals/warm-request-mechanism.md)
+for why a reused handler may not declare functions.
+
+## In a terminal: watch a bootstrap happen once
 
 This demo makes the entire premise of phrust visible in about thirty seconds.
 
