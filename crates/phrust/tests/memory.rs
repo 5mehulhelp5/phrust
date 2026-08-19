@@ -243,10 +243,10 @@ fn zygote_of(master: u32) -> Option<u32> {
 /// frequent enough to matter.
 fn zygote_pss(master: u32) -> u64 {
     for _ in 0..20 {
-        if let Some(pss) = zygote_of(master).and_then(memory_of).map(|(_, pss)| pss) {
-            if pss > 0 {
-                return pss;
-            }
+        if let Some(pss) = zygote_of(master).and_then(memory_of).map(|(_, pss)| pss)
+            && pss > 0
+        {
+            return pss;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
