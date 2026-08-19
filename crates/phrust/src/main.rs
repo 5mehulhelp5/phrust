@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
+mod supervisor;
+
+use supervisor::Supervisor;
+
 #[derive(Parser)]
 #[command(name = "phrust", version, about = "A Rust HTTP server with PHP booted once")]
 struct Cli {
@@ -106,38 +110,37 @@ fn serve(
 ) {
     let socket = std::env::temp_dir().join(format!("phrust-{}.sock", std::process::id()));
 
-    let exe = std::env::current_exe().expect("current executable");
-    let mut command = std::process::Command::new(exe);
-    command
-        .arg("zygote")
-        .arg("--socket")
-        .arg(&socket)
-        .arg("--handler")
-        .arg(&handler)
-        .arg("--children")
-        .arg(children.to_string())
-        .arg("--requests-per-child")
-        .arg(requests_per_child.to_string());
-    if let Some(boot) = &boot {
-        command.arg("--boot").arg(boot);
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "zygote".into(),
+        "--socket".into(),
+        socket.clone().into(),
+        "--handler".into(),
+        handler.into(),
+        "--children".into(),
+        children.to_string().into(),
+        "--requests-per-child".into(),
+        requests_per_child.to_string().into(),
+    ];
+    if let Some(boot) = boot {
+        args.push("--boot".into());
+        args.push(boot.into());
     }
-    let mut zygote = command.spawn().expect("spawn zygote");
 
-    // The boot script may legitimately take seconds; that is the point.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while !socket.exists() {
-        if std::time::Instant::now() > deadline {
-            let _ = zygote.kill();
-            let _ = zygote.wait();
-            eprintln!("zygote did not bind {} in time", socket.display());
-            std::process::exit(1);
-        }
-        if let Ok(Some(status)) = zygote.try_wait() {
-            eprintln!("zygote exited before becoming ready: {status}");
-            std::process::exit(1);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    let supervisor = Arc::new(Supervisor::new(
+        std::env::current_exe().expect("current executable"),
+        args,
+        socket.clone(),
+    ));
+
+    if let Err(error) = supervisor.start() {
+        eprintln!("{error}");
+        std::process::exit(1);
     }
+
+    // Restart the zygote if it dies. A plain thread, not a tokio task: the
+    // supervisor blocks, and the master never forks so threads are safe here.
+    let watcher = Arc::clone(&supervisor);
+    std::thread::spawn(move || watcher.supervise());
 
     let pool = Arc::new(phrust_master::Pool::new(socket.clone(), children));
 
@@ -152,10 +155,7 @@ fn serve(
 
     let result = runtime.block_on(phrust_master::serve(listen, pool));
 
-    let _ = zygote.kill();
-    // Reap it: a killed child that is never waited on becomes a zombie.
-    let _ = zygote.wait();
-    let _ = std::fs::remove_file(&socket);
+    supervisor.stop();
 
     if let Err(error) = result {
         eprintln!("server failed: {error}");

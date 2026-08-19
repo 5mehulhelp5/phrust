@@ -2,6 +2,9 @@
 #![warn(missing_docs)]
 
 mod child;
+mod process;
 mod zygote;
 
+pub use process::{spawn_zygote, terminate_process_group};
 pub use zygote::{ZygoteConfig, ZygoteError, run};
+

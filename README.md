@@ -32,6 +32,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - Internals: [warm request mechanism](docs/internals/warm-request-mechanism.md) ·
   [fork model](docs/internals/fork-model.md) ·
   [superglobals](docs/internals/superglobals.md) ·
+  [failure model](docs/internals/failure-model.md) ·
   [SAPI lifecycle](docs/internals/sapi-lifecycle.md) ·
   [protocol](docs/internals/protocol.md)
 

@@ -46,3 +46,21 @@
   booted application lives in.
 - Documented in [the warm request mechanism](docs/internals/warm-request-mechanism.md)
   and [superglobals](docs/internals/superglobals.md).
+
+### Crash resilience
+
+- A PHP fatal now returns **500 carrying PHP's own error message**, not a
+  generic 502. The child serves that response and then exits, because engine
+  state after a bailout is not trustworthy.
+- The master **supervises the zygote** and restarts it if it dies. Previously a
+  dead zygote meant every request returned 502 forever.
+- Restarting the zygote first kills its process group. Without that, its forked
+  children were orphaned and kept a full warm heap each, indefinitely
+  (measured: 5 worker processes before a restart, 9 after).
+- The zygote and every child carry `PR_SET_PDEATHSIG`, so a `kill -9` of the
+  master no longer leaves the whole worker tree running.
+- A failing test no longer leaves its server process behind.
+- Documented in [the failure model](docs/internals/failure-model.md).
+
+Verified by `crates/phrust/tests/resilience.rs`: killing two children under
+concurrent load fails exactly the two requests they were serving and no others.

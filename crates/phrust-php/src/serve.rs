@@ -48,6 +48,19 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+/// The result of serving one request.
+#[derive(Debug)]
+pub struct Served {
+    /// Status, headers and body to send to the client.
+    pub parts: ResponseParts,
+    /// Whether PHP bailed out — a fatal error, or `exit()`.
+    ///
+    /// The shim contains the bailout, but the engine's state afterwards is not
+    /// trustworthy, so the child serves this response and then exits rather
+    /// than reusing a possibly-inconsistent interpreter.
+    pub php_failed: bool,
+}
+
 /// Serves one request through the already-booted interpreter.
 ///
 /// `script` must be absolute; the caller resolves it once rather than per
@@ -57,7 +70,7 @@ pub fn serve(
     request: &HttpRequest,
     script: &Path,
     end: RequestEnd,
-) -> Result<ResponseParts, PhpError> {
+) -> Result<Served, PhpError> {
     let script_path = script
         .to_str()
         .ok_or_else(|| PhpError::Path(script.display().to_string()))?;
@@ -116,11 +129,18 @@ pub fn serve(
 
     phrust_sys::begin_request(&info)?;
     let executed = phrust_sys::execute_file(script_path);
-    // Finish the request even when the script failed: PHP may have produced a
-    // partial response and, on a final request, shutdown must still run.
-    let parts = phrust_sys::finish_request(end);
-    executed?;
-    Ok(parts)
+    // Finish the request even when the script failed: PHP has written its error
+    // message to the output buffer and the client should receive it, and on a
+    // final request shutdown must still run.
+    let mut parts = phrust_sys::finish_request(end);
+
+    let php_failed = executed.is_err();
+    if php_failed && parts.status < 400 {
+        // A fatal error is the application failing, which is a 500. Anything
+        // PHP set itself (a deliberate 503, say) is left alone.
+        parts.status = 500;
+    }
+    Ok(Served { parts, php_failed })
 }
 
 #[cfg(test)]

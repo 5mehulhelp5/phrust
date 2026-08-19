@@ -25,14 +25,23 @@ pub(crate) fn serve(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
             served += 1;
             let exiting = config.requests_per_child != 0 && served >= config.requests_per_child;
 
-            if !respond(&mut stream, &request, config, exiting) {
-                return 1;
-            }
-            if exiting {
-                return 0;
+            match respond(&mut stream, &request, config, exiting) {
+                Outcome::Continue => {}
+                Outcome::Exit => return 0,
+                Outcome::Abort => return 1,
             }
         }
     }
+}
+
+/// What a child does after serving one request.
+enum Outcome {
+    /// Serve another request.
+    Continue,
+    /// Exit cleanly; the zygote forks a replacement.
+    Exit,
+    /// The connection failed; exit with an error.
+    Abort,
 }
 
 fn read_request(stream: &mut UnixStream) -> Option<PhpRequest> {
@@ -51,7 +60,7 @@ fn respond(
     request: &PhpRequest,
     config: &ZygoteConfig,
     exiting: bool,
-) -> bool {
+) -> Outcome {
     let http = phrust_php::HttpRequest {
         method: request.method.clone(),
         uri: request.uri.clone(),
@@ -70,29 +79,38 @@ fn respond(
         phrust_php::RequestEnd::Reuse
     };
 
-    let response = match phrust_php::serve(&http, &config.handler_script, end) {
-        Ok(response) => response,
+    let served = match phrust_php::serve(&http, &config.handler_script, end) {
+        Ok(served) => served,
         Err(error) => {
+            // phrust itself failed - an unresolvable script path, say. PHP
+            // produced nothing, so there is no response to send.
             let _ = stream.write_all(&encode(&Frame::Fatal(error.to_string())));
-            return false;
+            return Outcome::Abort;
         }
     };
 
+    // A PHP fatal still produces a response, but this child must not serve
+    // another request afterwards.
+    let child_exiting = exiting || served.php_failed;
+
     let frames = [
         Frame::ResponseHead {
-            status: response.status,
-            headers: response.headers,
+            status: served.parts.status,
+            headers: served.parts.headers,
         },
-        Frame::ResponseChunk(response.body),
-        Frame::ResponseEnd {
-            child_exiting: exiting,
-        },
+        Frame::ResponseChunk(served.parts.body),
+        Frame::ResponseEnd { child_exiting },
     ];
 
     for frame in &frames {
         if stream.write_all(&encode(frame)).is_err() {
-            return false;
+            return Outcome::Abort;
         }
     }
-    true
+
+    if child_exiting {
+        Outcome::Exit
+    } else {
+        Outcome::Continue
+    }
 }

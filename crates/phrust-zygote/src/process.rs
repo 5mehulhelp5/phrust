@@ -1,0 +1,71 @@
+//! Process-tree hygiene: making sure no part of the tree outlives its parent.
+//!
+//! phrust runs three levels of process — master, zygote, children — and a
+//! child that outlives its parent is never harmless here: it can no longer
+//! receive a request, but it still holds a full copy of the warm heap.
+
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command};
+
+/// Arranges for the calling process to be killed when its parent dies.
+///
+/// `parent` is the pid the caller expects; if the parent has already died by
+/// the time this runs, the parent-death signal would never arrive, so the
+/// process exits immediately instead.
+///
+/// # Safety
+/// Async-signal-safe, so it is valid between `fork` and `exec`.
+unsafe fn die_with_parent(parent: u32) -> std::io::Result<()> {
+    // SAFETY: prctl with PR_SET_PDEATHSIG takes a signal number and touches no
+    // memory owned by the caller.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // The parent may have died in the window before the call above, in which
+    // case no signal is coming.
+    // SAFETY: getppid cannot fail and takes no arguments.
+    if unsafe { libc::getppid() } as u32 != parent {
+        // SAFETY: terminates this process immediately, which is the intent.
+        unsafe { libc::_exit(1) };
+    }
+    Ok(())
+}
+
+/// Spawns a zygote process that leads its own process group and dies with its
+/// parent.
+///
+/// The process group lets the whole worker tree be removed in one call; the
+/// parent-death signal means a master that is killed outright does not leak it.
+pub fn spawn_zygote(executable: &Path, args: &[OsString]) -> std::io::Result<Child> {
+    let parent = std::process::id();
+    let mut command = Command::new(executable);
+    command.args(args).process_group(0);
+
+    // SAFETY: the closure runs in the forked child before exec and calls only
+    // async-signal-safe functions.
+    unsafe {
+        command.pre_exec(move || die_with_parent(parent));
+    }
+    command.spawn()
+}
+
+/// Arranges for a freshly forked child to die with the zygote.
+///
+/// Called in the child immediately after `fork`, because the parent-death
+/// signal is cleared by `fork` and must be re-established.
+pub(crate) fn die_with_zygote(zygote: u32) {
+    // SAFETY: called in a freshly forked child, before anything else runs.
+    let _ = unsafe { die_with_parent(zygote) };
+}
+
+/// Kills a process group, used to clean up a dead zygote's forked children.
+///
+/// Failures are ignored: an already-dead group is exactly the outcome wanted.
+pub fn terminate_process_group(pgid: u32) {
+    // SAFETY: `kill` with a negative pid targets a process group. The value
+    // comes from a process the caller spawned, and an invalid group is simply
+    // an ignored error.
+    unsafe { libc::kill(-(pgid as i32), libc::SIGKILL) };
+}

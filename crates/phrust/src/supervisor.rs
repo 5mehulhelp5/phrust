@@ -1,0 +1,144 @@
+//! Keeps the zygote alive.
+//!
+//! The zygote is a separate process precisely because it must stay
+//! single-threaded to fork safely, which means the master cannot simply
+//! restart it in-process — it has to supervise it the way any process manager
+//! would.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long a zygote may take to boot the application and bind its socket.
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the supervisor checks whether the zygote is still alive.
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// How long to wait after a failed restart before trying again.
+const RESTART_BACKOFF: Duration = Duration::from_secs(1);
+
+/// Spawns the zygote and restarts it if it dies.
+#[derive(Debug)]
+pub struct Supervisor {
+    executable: PathBuf,
+    args: Vec<OsString>,
+    socket: PathBuf,
+    child: Mutex<Option<Child>>,
+    /// Process-group id of the running zygote, which is its own pid.
+    ///
+    /// Kept separately because it is still needed after the zygote has been
+    /// reaped, to clean up the children it forked.
+    group: Mutex<Option<u32>>,
+    stopping: AtomicBool,
+}
+
+impl Supervisor {
+    /// Describes a zygote without starting it.
+    pub fn new(executable: PathBuf, args: Vec<OsString>, socket: PathBuf) -> Self {
+        Self {
+            executable,
+            args,
+            socket,
+            child: Mutex::new(None),
+            group: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    /// Starts the zygote and waits until it is serving.
+    ///
+    /// Fails if the zygote exits before binding its socket — a broken boot
+    /// script, for instance. The caller should treat that as fatal rather than
+    /// serve traffic from a zygote that never booted.
+    pub fn start(&self) -> Result<(), String> {
+        self.spawn()?;
+        self.wait_until_ready()
+    }
+
+    fn spawn(&self) -> Result<(), String> {
+        // Spawned as its own process-group leader, and with a parent-death
+        // signal, so neither a restart nor a killed master can leak the tree.
+        let child = phrust_zygote::spawn_zygote(&self.executable, &self.args)
+            .map_err(|error| format!("cannot spawn zygote: {error}"))?;
+        *self.group.lock().expect("supervisor mutex") = Some(child.id());
+        *self.child.lock().expect("supervisor mutex") = Some(child);
+        Ok(())
+    }
+
+    fn wait_until_ready(&self) -> Result<(), String> {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        while Instant::now() < deadline {
+            if self.socket.exists() {
+                return Ok(());
+            }
+            if let Some(status) = self.exited() {
+                return Err(format!("zygote exited before becoming ready: {status}"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(format!(
+            "zygote did not bind {} within {READY_TIMEOUT:?}",
+            self.socket.display()
+        ))
+    }
+
+    /// Returns the exit status if the zygote has died, reaping it.
+    fn exited(&self) -> Option<std::process::ExitStatus> {
+        let mut guard = self.child.lock().expect("supervisor mutex");
+        match guard.as_mut() {
+            Some(child) => child.try_wait().ok().flatten(),
+            None => None,
+        }
+    }
+
+    /// Watches the zygote and restarts it when it dies. Never returns until
+    /// [`Supervisor::stop`] is called.
+    pub fn supervise(&self) {
+        while !self.stopping.load(Ordering::Relaxed) {
+            std::thread::sleep(POLL_INTERVAL);
+            if self.stopping.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(status) = self.exited() else {
+                continue;
+            };
+
+            tracing::error!(%status, "zygote died; restarting");
+            // Its children outlived it. They can never serve another request -
+            // the new zygote binds a new socket - so they would sit there
+            // holding memory indefinitely.
+            self.terminate_group();
+            // The dead zygote's socket file is stale; the new one rebinds it.
+            let _ = std::fs::remove_file(&self.socket);
+
+            match self.spawn().and_then(|()| self.wait_until_ready()) {
+                Ok(()) => tracing::info!("zygote restarted"),
+                Err(error) => {
+                    tracing::error!(%error, "zygote restart failed; retrying");
+                    std::thread::sleep(RESTART_BACKOFF);
+                }
+            }
+        }
+    }
+
+    /// Kills the current zygote's process group, children included.
+    fn terminate_group(&self) {
+        if let Some(group) = self.group.lock().expect("supervisor mutex").take() {
+            phrust_zygote::terminate_process_group(group);
+        }
+    }
+
+    /// Stops supervising and kills the zygote and all its children.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        self.terminate_group();
+        if let Some(mut child) = self.child.lock().expect("supervisor mutex").take() {
+            let _ = child.kill();
+            // Reap it: a killed child that is never waited on becomes a zombie.
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
