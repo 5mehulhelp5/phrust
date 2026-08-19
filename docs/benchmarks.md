@@ -29,6 +29,42 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — where phrust's overhead actually is
+
+Run to check the Magento comparison was fair. It was, and it was measuring
+something other than what it appeared to.
+
+A script that does nothing but `echo`, so only the server's own machinery is on
+the clock. Four workers each side, `ab -k -c4 -n800`.
+
+| | req/s |
+|---|---|
+| nginx + php-fpm | 24,218 |
+| phrust, fork per request | **4,044** |
+| phrust, children reused (no fork) | **36,062** |
+
+Two things follow, and they point in opposite directions.
+
+**phrust's HTTP and IPC layer is fast** — 36,062 against nginx + php-fpm's
+24,218, about 50% ahead. Embedding PHP, the master/child protocol, the unix
+socket hop: none of that is the problem.
+
+**`fork()` on the critical path costs 9×** — 36,062 down to 4,044, on a *tiny*
+zygote. On Magento the zygote holds ~300 MB and the fork is far more expensive.
+
+Serving 40 concurrent requests used 40 distinct children with
+`requests_per_child = 1` and 4 with reuse, confirming the only difference is how
+many forks are paid for; both configurations use every worker.
+
+So the Magento result below is not a verdict on the architecture. It is the cost
+of forking a large process on every request, against a server that forks
+nothing. The **pre-forked ready pool** (spec §6.2, plan Task 12) exists to move
+that off the request path and has not been built:
+
+> Fork cost becomes background CPU rather than latency.
+
+It was deferred as an optimisation. This measurement says it is not one.
+
 ## 2026-08-19 — Magento against nginx + php-fpm
 
 The comparison that matters, and phrust loses it.
