@@ -238,7 +238,9 @@ fn serve(settings: Config) {
              Symfony's public/index.php uses require_once, so its second \
              execution does nothing and returns an empty 200. Use \
              --requests-per-child 1 unless the entry script is known to be \
-             re-executable. See docs/internals/warm-request-mechanism.md"
+             re-executable. Reused children also leak about 3.5 kB per request \
+             that carries query, POST or cookie data - a known unfixed bug. See \
+             docs/internals/memory.md"
         );
     }
 

@@ -184,3 +184,35 @@ concurrent load fails exactly the two requests they were serving and no others.
   `static_files` is separate, so a CDN can own assets while secondary entry
   points still resolve.
 - Documented in [configuration](docs/configuration.md).
+
+### Memory, corrected
+
+The earlier "fixed a per-request memory leak" entry was only half right. What
+the fix actually covers, measured with `memory_get_usage()` inside a reused
+child:
+
+| request shape | before | after |
+|---|---|---|
+| plain | 3,687 B | **0 B** |
+| 10 headers of 400 B | 9,859 B | **0 B** |
+| 30 query parameters | — | 3,504 B (**not fixed**) |
+| 30 POST fields | — | 4,669 B (**not fixed**) |
+| 20 cookies | — | 2,781 B (**not fixed**) |
+| file upload | — | 440 B (**not fixed**) |
+
+The `$_SERVER` half is fixed. A second leak underneath it is not: it is inside
+PHP's own heap, it is not the superglobal arrays (deleting them from the symbol
+table changes nothing and instrumentation shows nothing then holds them), it is
+not `$_REQUEST`, opcache accounts for about 960 B of it, and root cause is not
+yet found. All of it is confined to `requests_per_child != 1`.
+
+- **`requests_per_child = 1`, the default, has no leak at all** — verified flat
+  across query strings, POST bodies, cookies, headers and uploads over 800
+  requests. `the_default_pool_does_not_grow_for_any_request_shape` fails the
+  build if that changes.
+- `a_reused_child_leaks_when_a_request_carries_parameters` pins the size of the
+  remaining leak so a regression is visible.
+- The startup warning for reused children now names the leak.
+- Fixed the measurement itself: `worker_pids_of()` filters on the master's
+  socket path. Matching every phrust zygote on the machine counted other tests'
+  servers and produced a convincing 16 kB per request that did not exist.

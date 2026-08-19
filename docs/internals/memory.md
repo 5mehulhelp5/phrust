@@ -79,9 +79,50 @@ At 100 requests a second that was about 59 GB a day. The fix releases the six
 slots before repopulating them, which is safe because each array is also
 referenced from the global symbol table.
 
-`crates/phrust/tests/memory.rs` now fails the build if a reused child grows by
-more than a kilobyte per request. Note the default `requests_per_child = 1` was
-never affected — that measurement was flat before the fix and after it.
+### What is still leaking
+
+Fixing that uncovered a second leak underneath it, which is **not fixed**.
+
+The measurement above used plain requests, which exercise only `$_SERVER`. A
+request carrying parameters leaks about 3.5 kB more, and it scales with the data:
+
+| request shape (reused child) | leaked per request |
+|---|---|
+| plain | **0 B** — fixed |
+| 10 headers, 400 B each | **0 B** — fixed |
+| 30 query parameters | 3,504 B |
+| 30 POST fields | 4,669 B |
+| 20 cookies | 2,781 B |
+| file upload | 440 B |
+
+What is known about it:
+
+- It is inside **PHP's own heap** — `memory_get_usage()` sees it, so it is not
+  a phrust allocation.
+- It is **not the superglobal arrays**. Releasing `PG(http_globals)` fixes the
+  `$_SERVER` half only; additionally deleting `$_GET`, `$_POST`, `$_COOKIE` and
+  `$_REQUEST` from the global symbol table changes nothing, and instrumentation
+  confirms the arrays are then held by no one.
+- It is **not `$_REQUEST`**: `request_order=` leaves it unchanged.
+- It **is** tied to building them: `variables_order=S` gives 0 B per request.
+- **opcache accounts for about 960 B of it**; without opcache 2.5 kB remains.
+  The garbage collector is irrelevant.
+
+Root cause not yet found. `a_reused_child_leaks_when_a_request_carries_parameters`
+pins the size so a regression is visible, and phrust warns at startup whenever
+children are reused.
+
+**The default `requests_per_child = 1` has no leak at all**, measured across
+query strings, POST bodies, cookies, headers and uploads —
+`the_default_pool_does_not_grow_for_any_request_shape` fails the build if that
+ever changes. It is another reason the default is the default.
+
+### Measuring this correctly
+
+`worker_pids_of()` filters on the master's socket path, not just on the command
+line. An earlier version matched every phrust zygote on the machine and so
+counted the servers other tests were running concurrently, which produced a
+convincing 16 kB per request that did not exist.
 
 ## What erodes sharing
 

@@ -16,10 +16,25 @@ fn workspace(relative: &str) -> String {
     format!("{}/../../{relative}", env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Pids of the zygote and its forked children.
+/// Pids of the zygote and its forked children, for one specific server.
 ///
-/// Matching on the command line alone is not enough: any shell running this
-/// test has the pattern in its own arguments. The check is on argv itself.
+/// Two filters, both necessary. Matching on the command line alone catches any
+/// shell whose own arguments mention the pattern, so the check is on argv
+/// itself. And matching every phrust zygote on the machine catches the servers
+/// other tests are running concurrently, so the master's socket path — which it
+/// names after its own pid — narrows it to this server's tree.
+fn worker_pids_of(master: u32) -> Vec<u32> {
+    let socket = format!("phrust-{master}.sock");
+    worker_pids()
+        .into_iter()
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .map(|raw| String::from_utf8_lossy(&raw).contains(&socket))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
 fn worker_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     let entries = std::fs::read_dir("/proc").expect("read /proc");
@@ -61,6 +76,52 @@ fn get(port: u16) -> String {
         .output()
         .expect("curl");
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A request that fills every superglobal, which is where leaks hide.
+///
+/// A plain request exercises only `$_SERVER`; parameters, cookies and uploads
+/// each take a different path through PHP and leak independently.
+fn get_rich(port: u16) -> String {
+    let query: String = (1..=30).map(|i| format!("p{i}=vvvvvvvvvv&")).collect();
+    let cookies: String = (1..=20).map(|i| format!("c{i}=yyyyyyyyyy; ")).collect();
+    let form: String = (1..=30).map(|i| format!("f{i}=wwwwwwwwww&")).collect();
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s", "-g", "--max-time", "30",
+            "-b", &cookies,
+            "-H", "X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "-d", &form,
+            &format!("http://127.0.0.1:{port}/?{query}"),
+        ])
+        .output()
+        .expect("curl");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Starts a server on `port` with the given recycling policy.
+fn start_pool(port: u16, requests_per_child: &str) -> std::process::Child {
+    let server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--boot",
+            &workspace("fixtures/memory/boot.php"),
+            "--handler",
+            &workspace("fixtures/memory/handler.php"),
+            "--children",
+            "2",
+            "--requests-per-child",
+            requests_per_child,
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline && !get(port).contains("pid=") {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    server
 }
 
 #[test]
@@ -109,7 +170,7 @@ fn children_share_most_of_their_memory() {
         });
     }
 
-    let pids = worker_pids();
+    let pids = worker_pids_of(server.id());
     let measurements: Vec<(u32, u64, u64)> = pids
         .iter()
         .filter_map(|pid| memory_of(*pid).map(|(rss, pss)| (*pid, rss, pss)))
@@ -161,13 +222,51 @@ fn children_share_most_of_their_memory() {
     );
 }
 
-/// Total PSS of the worker tree, in kB.
-fn tree_pss() -> u64 {
-    worker_pids()
+/// Total PSS of one server's worker tree, in kB.
+fn tree_pss(master: u32) -> u64 {
+    worker_pids_of(master)
         .iter()
         .filter_map(|pid| memory_of(*pid))
         .map(|(_, pss)| pss)
         .sum()
+}
+
+#[test]
+fn the_default_pool_does_not_grow_for_any_request_shape() {
+    // This is the guarantee phrust actually ships. Every superglobal is
+    // exercised: query string, POST body, cookies and a padded header, because
+    // each takes a different path through PHP and an earlier fix that only
+    // covered $_SERVER looked complete against plain requests.
+    const WARMUP: usize = 200;
+    const SAMPLE: usize = 800;
+    const MAX_GROWTH_KB: u64 = 1024;
+
+    let port = 18122;
+    let mut server = start_pool(port, "1");
+
+    for _ in 0..WARMUP {
+        let _ = get_rich(port);
+    }
+    let before = tree_pss(server.id());
+    for _ in 0..SAMPLE {
+        let _ = get_rich(port);
+    }
+    let after = tree_pss(server.id());
+
+    server.kill().ok();
+    server.wait().ok();
+
+    let growth = after.saturating_sub(before);
+    println!(
+        "  default pool: {before} kB -> {after} kB over {SAMPLE} rich requests          ({:.2} kB/request)",
+        growth as f64 / SAMPLE as f64
+    );
+    assert!(before > 0, "no worker tree was measured");
+    assert!(
+        growth < MAX_GROWTH_KB,
+        "the default pool grew {growth} kB over {SAMPLE} requests          ({:.2} kB/request)",
+        growth as f64 / SAMPLE as f64
+    );
 }
 
 #[test]
@@ -210,12 +309,12 @@ fn a_reused_child_does_not_leak_memory_per_request() {
     for _ in 0..WARMUP {
         let _ = get(port);
     }
-    let before = tree_pss();
+    let before = tree_pss(server.id());
 
     for _ in 0..SAMPLE {
         let _ = get(port);
     }
-    let after = tree_pss();
+    let after = tree_pss(server.id());
 
     server.kill().ok();
     server.wait().ok();
@@ -235,5 +334,49 @@ fn a_reused_child_does_not_leak_memory_per_request() {
         "a reused child leaked {growth} kB over {SAMPLE} requests \
          ({:.2} kB per request), which is unbounded over its lifetime",
         growth as f64 / SAMPLE as f64
+    );
+}
+
+#[test]
+fn a_reused_child_leaks_when_a_request_carries_parameters() {
+    // KNOWN, UNFIXED. Documented in docs/internals/memory.md.
+    //
+    // With `requests_per_child = 0` a child leaks roughly 3.5 kB per request
+    // carrying query, POST or cookie data. The $_SERVER half of this was fixed
+    // by releasing PG(http_globals); the parameter half survives that, and
+    // survives deleting the symbol-table entries too, so the retained memory is
+    // not the superglobal arrays themselves. Root cause not yet found.
+    //
+    // This test does not assert the leak away — it pins the size, so the
+    // regression that makes it worse is visible. The default
+    // `requests_per_child = 1` has no leak at all; that guarantee is
+    // `the_default_pool_does_not_grow_for_any_request_shape`.
+    const SAMPLE: usize = 600;
+    // A rich request carries query, POST and cookie data at once, so the
+    // individual leaks sum: roughly 3.5 + 4.7 + 2.8 kB, measured at ~11 kB.
+    const CEILING_KB: u64 = 16;
+
+    let port = 18123;
+    let mut server = start_pool(port, "0");
+
+    for _ in 0..200 {
+        let _ = get_rich(port);
+    }
+    let before = tree_pss(server.id());
+    for _ in 0..SAMPLE {
+        let _ = get_rich(port);
+    }
+    let after = tree_pss(server.id());
+
+    server.kill().ok();
+    server.wait().ok();
+
+    let per_request = after.saturating_sub(before) as f64 / SAMPLE as f64;
+    println!("  reused child with parameters: {per_request:.2} kB/request (known leak)");
+    assert!(before > 0, "no worker tree was measured");
+    assert!(
+        per_request < CEILING_KB as f64,
+        "the known leak grew to {per_request:.2} kB/request, above the {CEILING_KB} kB \
+         ceiling this test pins. Something made it worse."
     );
 }
