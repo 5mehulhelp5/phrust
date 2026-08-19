@@ -199,6 +199,7 @@ fn serve(
     let site = phrust_master::Site {
         docroot: docroot.clone(),
         index,
+        routing: phrust_master::Routing::default(),
     };
     let result = runtime.block_on(phrust_master::serve(listen, pool, site));
 

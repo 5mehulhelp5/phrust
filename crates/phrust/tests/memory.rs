@@ -160,3 +160,80 @@ fn children_share_most_of_their_memory() {
         MINIMUM_SHARING * 100.0
     );
 }
+
+/// Total PSS of the worker tree, in kB.
+fn tree_pss() -> u64 {
+    worker_pids()
+        .iter()
+        .filter_map(|pid| memory_of(*pid))
+        .map(|(_, pss)| pss)
+        .sum()
+}
+
+#[test]
+fn a_reused_child_does_not_leak_memory_per_request() {
+    // Reported from the browser demo: PSS climbing with every request. A warm
+    // child never runs PHP's request shutdown, so anything not released
+    // explicitly is gone for that child's lifetime — and at a few kB a request
+    // that is unbounded.
+    const WARMUP: usize = 300;
+    const SAMPLE: usize = 1200;
+    // A little growth is expected: PHP's allocator does not return every arena
+    // to the OS. A kilobyte per request is not growth, it is a leak.
+    const MAX_GROWTH_KB: u64 = 1024;
+
+    let port = 18121;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--boot",
+            &workspace("fixtures/memory/boot.php"),
+            "--handler",
+            &workspace("fixtures/memory/handler.php"),
+            "--children",
+            "2",
+            // The mode under test: children are never recycled.
+            "--requests-per-child",
+            "0",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline && !get(port).contains("pid=") {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Warm up first, so allocator growth is not mistaken for a leak.
+    for _ in 0..WARMUP {
+        let _ = get(port);
+    }
+    let before = tree_pss();
+
+    for _ in 0..SAMPLE {
+        let _ = get(port);
+    }
+    let after = tree_pss();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    let growth = after.saturating_sub(before);
+    println!(
+        "  pss before={} kB after={} kB growth={} kB over {SAMPLE} requests ({:.2} kB/request)",
+        before,
+        after,
+        growth,
+        growth as f64 / SAMPLE as f64
+    );
+
+    assert!(before > 0, "no worker tree was measured");
+    assert!(
+        growth < MAX_GROWTH_KB,
+        "a reused child leaked {growth} kB over {SAMPLE} requests \
+         ({:.2} kB per request), which is unbounded over its lifetime",
+        growth as f64 / SAMPLE as f64
+    );
+}

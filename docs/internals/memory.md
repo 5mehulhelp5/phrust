@@ -58,6 +58,31 @@ if it ever regresses below 40%.
   it up and quietly inflates the totals. Both this test and the baseline check
   `argv[0]` and `argv[1]` directly.
 
+## The per-request leak that was there
+
+Reported from the browser demo: PSS climbing with every request. It was real,
+and it was ours.
+
+`php_hash_environment()` zeroes `PG(http_globals)` — the six slots holding
+`$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE`, `$_ENV` and `$_FILES` — without
+releasing what is already in them. Every SAPI in PHP gets away with that,
+because the request shutdown that follows frees the whole arena. A reused child
+never runs one.
+
+```
+requests_per_child = 0, measured over 1200 requests
+  before the fix:  6.87 kB per request, unbounded
+  after the fix:   0.00 kB per request
+```
+
+At 100 requests a second that was about 59 GB a day. The fix releases the six
+slots before repopulating them, which is safe because each array is also
+referenced from the global symbol table.
+
+`crates/phrust/tests/memory.rs` now fails the build if a reused child grows by
+more than a kilobyte per request. Note the default `requests_per_child = 1` was
+never affected — that measurement was flat before the fix and after it.
+
 ## What erodes sharing
 
 Copy-on-write is not free forever. A page is shared until someone writes to it,

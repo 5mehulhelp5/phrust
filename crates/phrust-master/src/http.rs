@@ -15,7 +15,7 @@ use phrust_proto::PhpRequest;
 use tokio::net::TcpListener;
 
 use crate::pool::Pool;
-use crate::resolve::{Resolution, resolve};
+use crate::resolve::{Resolution, Routing, resolve};
 
 /// What the server serves.
 #[derive(Debug, Clone)]
@@ -24,6 +24,8 @@ pub struct Site {
     pub docroot: Option<PathBuf>,
     /// Front controller filename, relative to the document root.
     pub index: String,
+    /// How request paths are turned into scripts.
+    pub routing: Routing,
 }
 
 /// Failures that stop the server.
@@ -79,7 +81,7 @@ async fn handle(
     // refusal never needs one.
     let (script_filename, script_name, path_info) = match &site.docroot {
         None => (String::new(), String::new(), String::new()),
-        Some(docroot) => match resolve(docroot, &uri, &site.index) {
+        Some(docroot) => match resolve(docroot, &uri, &site.index, site.routing) {
             Resolution::NotFound => return Ok(not_found()),
             Resolution::Static { path } => {
                 return Ok(match tokio::fs::read(&path).await {

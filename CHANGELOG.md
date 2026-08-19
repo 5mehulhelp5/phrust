@@ -151,3 +151,25 @@ concurrent load fails exactly the two requests they were serving and no others.
   controllers are not re-executable and fail *silently* with an empty 200.
 - Logs now go to stderr rather than stdout.
 - Added [testing real applications](docs/testing-real-applications.md).
+
+### Fixed a per-request memory leak
+
+- A reused child leaked **6.87 kB on every request** — `php_hash_environment()`
+  zeroes the six `PG(http_globals)` slots without releasing the superglobal
+  arrays already in them, and a warm child never runs the request shutdown that
+  would otherwise free the arena. At 100 requests a second that was ~59 GB a
+  day. Now 0.00 kB per request, with a test that fails the build above 1 kB.
+  The default `requests_per_child = 1` was never affected.
+
+### Routing is configurable
+
+- `Routing { discover, static_files }`: with discovery on, the document root is
+  probed so secondary entry points (Magento's `pub/static.php`) and static
+  assets work. With it off, every request runs the front controller — what a
+  single-front-controller application such as Symfony or Sylius wants, with one
+  fewer `stat` per request and nothing else reachable.
+- `static_files` can be turned off independently, so a CDN or reverse proxy can
+  own assets while secondary entry points still resolve.
+- The path refusals (traversal, NUL bytes, dotfiles) are pure string checks and
+  apply in both modes: a traversal attempt never arrives at the application as
+  `PATH_INFO`.

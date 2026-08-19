@@ -11,6 +11,35 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// How request paths are turned into scripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Routing {
+    /// Probe the document root for the requested path.
+    ///
+    /// With this on, a request for an existing file gets that file — a static
+    /// asset is served, and a secondary entry point such as Magento's
+    /// `pub/static.php` runs. With it off nothing is probed: every request runs
+    /// the front controller, which is what a single-front-controller
+    /// application like Symfony or Sylius wants. It is also one fewer `stat`
+    /// per request and a smaller surface, since no other file is reachable.
+    pub discover: bool,
+    /// Serve static files found in the document root.
+    ///
+    /// Only consulted when `discover` is on. Turn it off when a CDN or reverse
+    /// proxy already serves assets: a static request then falls through to the
+    /// application rather than being served here.
+    pub static_files: bool,
+}
+
+impl Default for Routing {
+    fn default() -> Self {
+        Self {
+            discover: true,
+            static_files: true,
+        }
+    }
+}
+
 /// What a request path resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
@@ -99,10 +128,23 @@ fn within(docroot: &Path, candidate: &Path) -> Option<PathBuf> {
 ///
 /// `index` is the front controller, used both for directories and for paths
 /// that do not exist — the latter is what makes framework routing work.
-pub fn resolve(docroot: &Path, request_path: &str, index: &str) -> Resolution {
+pub fn resolve(
+    docroot: &Path,
+    request_path: &str,
+    index: &str,
+    routing: Routing,
+) -> Resolution {
+    // The refusals below are pure string checks and cost no filesystem access,
+    // so they apply in both modes: a path that would be refused with discovery
+    // on is refused with it off, rather than arriving at the application as
+    // PATH_INFO.
     let Some(joined) = safe_join(docroot, request_path) else {
         return Resolution::NotFound;
     };
+
+    if !routing.discover {
+        return front_controller(docroot, index, request_path);
+    }
 
     // A directory serves its index, if it has one.
     let candidate = if joined.is_dir() {
@@ -130,13 +172,21 @@ pub fn resolve(docroot: &Path, request_path: &str, index: &str) -> Resolution {
                 script_name,
                 path_info: String::new(),
             }
-        } else {
+        } else if routing.static_files {
             Resolution::Static { path: real }
+        } else {
+            // Assets are somebody else's job; let the application decide.
+            front_controller(docroot, index, request_path)
         };
     }
 
     // Nothing on disk: hand it to the front controller with the original path
     // as PATH_INFO, which is how every PHP framework routes.
+    front_controller(docroot, index, request_path)
+}
+
+/// The front controller, carrying `request_path` as `PATH_INFO`.
+fn front_controller(docroot: &Path, index: &str, request_path: &str) -> Resolution {
     let front = docroot.join(index);
     match within(docroot, &front) {
         Some(real) if real.is_file() => Resolution::Script {
@@ -169,7 +219,19 @@ mod tests {
     }
 
     fn resolve_path(path: &str) -> Resolution {
-        resolve(&docroot(), path, "index.php")
+        resolve(&docroot(), path, "index.php", Routing::default())
+    }
+
+    fn resolve_without_discovery(path: &str) -> Resolution {
+        resolve(
+            &docroot(),
+            path,
+            "index.php",
+            Routing {
+                discover: false,
+                static_files: false,
+            },
+        )
     }
 
     #[test]
@@ -274,6 +336,59 @@ mod tests {
                 "a symlink escaped the document root: {attempt}"
             );
         }
+    }
+
+    #[test]
+    fn without_discovery_everything_reaches_the_front_controller() {
+        // A single-front-controller application: no secondary entry point and
+        // no asset is reachable, whether or not it exists on disk.
+        for path in ["/", "/wp-admin/index.php", "/assets/style.css", "/blog/hello"] {
+            let Resolution::Script { script_name, path_info, .. } = resolve_without_discovery(path)
+            else {
+                panic!("{path} did not reach the front controller");
+            };
+            assert_eq!(script_name, "/index.php", "{path} ran a different script");
+            assert_eq!(path_info, path, "{path} lost its PATH_INFO");
+        }
+    }
+
+    #[test]
+    fn without_discovery_the_refusals_still_apply() {
+        // These cost no filesystem access, so turning discovery off must not
+        // turn them off: a traversal attempt should never arrive at the
+        // application as PATH_INFO.
+        for path in ["/../Cargo.toml", "/%2e%2e%2fCargo.toml", "/.env"] {
+            assert_eq!(
+                resolve_without_discovery(path),
+                Resolution::NotFound,
+                "{path} was not refused with discovery off"
+            );
+        }
+    }
+
+    #[test]
+    fn static_files_can_be_left_to_someone_else() {
+        // discover on, static_files off: a real asset falls through to the
+        // application instead of being served here.
+        let routing = Routing {
+            discover: true,
+            static_files: false,
+        };
+        let Resolution::Script { script_name, path_info, .. } =
+            resolve(&docroot(), "/assets/style.css", "index.php", routing)
+        else {
+            panic!("the asset was not passed to the application");
+        };
+        assert_eq!(script_name, "/index.php");
+        assert_eq!(path_info, "/assets/style.css");
+
+        // A secondary entry point still runs: that is what discover means.
+        let Resolution::Script { script_name, .. } =
+            resolve(&docroot(), "/wp-admin/index.php", "index.php", routing)
+        else {
+            panic!("the secondary entry point was not reachable");
+        };
+        assert_eq!(script_name, "/wp-admin/index.php");
     }
 
     #[test]

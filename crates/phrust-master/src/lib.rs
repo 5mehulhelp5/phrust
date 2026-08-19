@@ -9,5 +9,5 @@ mod statics;
 
 pub use http::{MasterError, Site, serve};
 pub use pool::{PhpResponse, Pool, PoolError};
-pub use resolve::{Resolution, resolve};
+pub use resolve::{Resolution, Routing, resolve};
 pub use statics::content_type;

@@ -236,6 +236,25 @@ void phrust_sapi_deactivate(void)
 
 void phrust_refresh_superglobals(void)
 {
+    int i;
+
+    /* php_hash_environment() zeroes PG(http_globals) without releasing what is
+     * already in it. A normal SAPI gets away with that because the request
+     * shutdown that follows frees the whole arena; a reused child never runs
+     * one, so the previous request's $_SERVER, $_GET, $_POST, $_COOKIE, $_ENV
+     * and $_FILES arrays are leaked - measured at 6.9 kB per request, which is
+     * unbounded over a child's lifetime.
+     *
+     * Releasing them here is safe: each is also referenced from the global
+     * symbol table, so this drops phrust's reference and the array itself
+     * survives until the auto-global callbacks replace it. */
+    for (i = 0; i < 6; i++) {
+        if (Z_TYPE(PG(http_globals)[i]) != IS_UNDEF) {
+            zval_ptr_dtor(&PG(http_globals)[i]);
+            ZVAL_UNDEF(&PG(http_globals)[i]);
+        }
+    }
+
     php_hash_environment();
 }
 
