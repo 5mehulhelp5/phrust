@@ -1,0 +1,9 @@
+<!doctype html>
+<title>Sign in</title>
+{% if error %}<p id="error">{{ error.messageKey|trans(error.messageData, 'security') }}</p>{% endif %}
+<form method="post">
+  <input type="text" name="_username" value="{{ last_username }}">
+  <input type="password" name="_password">
+  <button type="submit">Sign in</button>
+</form>
+<p>pid={{ 'x'|length ? constant('PHP_BINARY') ? '' : '' }}</p>

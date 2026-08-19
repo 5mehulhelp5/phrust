@@ -56,8 +56,8 @@ void phrust_register_variable(const char *name, const char *value, void *track_v
 
 /* --- script execution --- */
 
-/* Compiles and executes a file in the current request.
- * Returns 0 on success, -1 on PHP failure, -2 on engine bailout. */
+/* Compiles and executes a file in the current request. Returns 0 on success,
+ * -1 if the script failed to run, -2 on a fatal error, -3 on a clean exit(). */
 int phrust_execute_file(const char *filename);
 
 /* Flushes PHP's output buffers and sends headers, as end-of-request would.

@@ -1,0 +1,32 @@
+# Test fixture for phrust. Two real users with bcrypt-hashed passwords, a form
+# login, and an admin area behind a role — the shape of any real application's
+# authentication, which is what the session-isolation tests exercise.
+security:
+    password_hashers:
+        Symfony\Component\Security\Core\User\InMemoryUser: 'auto'
+
+    providers:
+        app_users:
+            memory:
+                users:
+                    alice:
+                        password: '$2y$12$8ncMMwuZXNpZy72OfqREL.XCgJZdKlcyYDzZcZANcEyS5Q6cniw9K'
+                        roles: ['ROLE_ADMIN']
+                    bob:
+                        password: '$2y$12$4RwXXjmDaxPSoBi6/k7S6OOtBhvkcoIP2zmARVj4lpb6QpDSiA5ku'
+                        roles: ['ROLE_USER']
+
+    firewalls:
+        main:
+            lazy: true
+            provider: app_users
+            form_login:
+                login_path: app_login
+                check_path: app_login
+                enable_csrf: false
+            logout:
+                path: app_logout
+                target: app_whoami
+
+    access_control:
+        - { path: ^/admin, roles: ROLE_ADMIN }

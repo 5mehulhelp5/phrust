@@ -110,6 +110,6 @@ pub fn execute_in_current_request(path: &Path) -> Result<Vec<u8>, PhpError> {
         .ok_or_else(|| PhpError::Path(absolute.display().to_string()))?;
     // Discard output from any previous script in this request.
     let _ = phrust_sys::take_output();
-    phrust_sys::execute_file(path_str)?;
+    let _ = phrust_sys::execute_file(path_str)?;
     Ok(phrust_sys::take_output())
 }

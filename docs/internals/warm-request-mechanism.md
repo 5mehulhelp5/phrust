@@ -144,6 +144,18 @@ Honest list, since a partial fix presented as complete is worse than no fix:
   `requests_per_child = 1`, the default, is immune: each child runs the handler
   exactly once. `crates/phrust/tests/resilience.rs` tests both halves.
 
+  **This rules out framework front controllers entirely.** Symfony's
+  `public/index.php` does `require_once vendor/autoload_runtime.php`, and that
+  file is what runs the kernel — so its second execution does nothing and the
+  client gets an empty 200. Verified against a real Symfony 7 application; see
+  [testing real applications](../testing-real-applications.md). phrust warns at
+  startup whenever children are reused.
+
+- **A status code set by one request survived into the next**, because
+  `sapi_activate()` reinitialises the header list but not
+  `http_response_code`. Fixed, and guarded by a test that also checks headers
+  do not leak.
+
 - **Shutdown functions and destructors do not run.** Applications relying on
   `register_shutdown_function()` for flushing or logging will not see it fire.
 - **Other module state is not reset.** Sessions were the dangerous instance and

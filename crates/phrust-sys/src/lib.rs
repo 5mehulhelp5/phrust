@@ -21,9 +21,9 @@ pub enum SysError {
     /// The script failed to compile or execute.
     #[error("PHP script execution failed")]
     Execute,
-    /// A PHP fatal error or `exit()` unwound the engine.
-    #[error("PHP bailed out (fatal error or exit)")]
-    Bailout,
+    /// A PHP fatal error unwound the engine.
+    #[error("PHP fatal error")]
+    Fatal,
     /// A path or ini string contained an interior NUL byte.
     #[error("string contained an interior NUL byte")]
     Nul(#[from] std::ffi::NulError),
@@ -149,13 +149,26 @@ pub fn request_startup() -> Result<(), SysError> {
     }
 }
 
+/// How a script finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Completion {
+    /// It ran to the end of the file.
+    Ran,
+    /// It called `exit()` or `die()`.
+    ///
+    /// Normal termination, not an error: Symfony's Runtime does this at the end
+    /// of every request, and so does a great deal of ordinary PHP.
+    Exited,
+}
+
 /// Compiles and executes a file inside the current request.
-pub fn execute_file(path: &str) -> Result<(), SysError> {
+pub fn execute_file(path: &str) -> Result<Completion, SysError> {
     let c_path = CString::new(path)?;
     // SAFETY: `c_path` outlives the call; PHP copies the filename.
     match unsafe { phrust_execute_file(c_path.as_ptr()) } {
-        0 => Ok(()),
-        -2 => Err(SysError::Bailout),
+        0 => Ok(Completion::Ran),
+        -3 => Ok(Completion::Exited),
+        -2 => Err(SysError::Fatal),
         _ => Err(SysError::Execute),
     }
 }

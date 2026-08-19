@@ -70,6 +70,9 @@ enum Command {
 
 fn main() {
     tracing_subscriber::fmt()
+        // Logs go to stderr so stdout stays clean for anything piped out of
+        // the server, which is what every other server does.
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
@@ -152,6 +155,18 @@ fn serve(
     if let Some(boot) = boot {
         args.push("--boot".into());
         args.push(boot.into());
+    }
+
+    if requests_per_child != 1 {
+        tracing::warn!(
+            requests_per_child,
+            "children will be reused, so the entry script runs more than once \
+             per child. Most framework front controllers cannot survive that - \
+             Symfony's public/index.php uses require_once, so its second \
+             execution does nothing and returns an empty 200. Use \
+             --requests-per-child 1 unless the entry script is known to be \
+             re-executable. See docs/internals/warm-request-mechanism.md"
+        );
     }
 
     let supervisor = Arc::new(Supervisor::new(

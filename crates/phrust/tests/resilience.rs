@@ -84,6 +84,18 @@ fn a_php_fatal_returns_500_and_the_server_keeps_serving() {
     );
 }
 
+/// Response headers for a path, lowercased.
+fn headers(port: u16, path: &str) -> String {
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s", "-D", "-", "-o", "/dev/null", "--max-time", "20",
+            &format!("http://127.0.0.1:{port}{path}"),
+        ])
+        .output()
+        .expect("curl");
+    String::from_utf8_lossy(&output.stdout).to_lowercase()
+}
+
 fn pid_of(body: &str) -> String {
     body.split_whitespace()
         .find_map(|field| field.strip_prefix("pid="))
@@ -496,5 +508,51 @@ fn a_handler_declaring_functions_needs_the_default_recycling() {
     assert!(
         failures.iter().any(|(_, body)| body.contains("redeclare")),
         "the failure must name the redeclaration, so the cause is obvious: {failures:?}"
+    );
+}
+
+#[test]
+fn a_clean_exit_is_not_a_fatal_error() {
+    // Symfony's Runtime calls exit() at the end of every request, and so does
+    // a great deal of ordinary PHP. Treating that as a fatal turns every
+    // successful response into a 500.
+    let port = 18111;
+    let mut server = start_with(port, "2", "0");
+
+    let (redirect_status, redirect_body) = get(port, "/redirect-then-exit");
+    // Whatever the redirect set must not still be in place for the next
+    // request on the same child.
+    let after_redirect = headers(port, "/");
+    let (exit_status, exit_body) = get(port, "/exit-ok");
+    // The child must still be usable afterwards: exit() is not a reason to
+    // throw away a warm interpreter.
+    let after: Vec<u16> = (0..4).map(|_| get(port, "/").0).collect();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(
+        redirect_status, 302,
+        "a redirect followed by exit() must keep its status, got body: {redirect_body:?}"
+    );
+    assert_eq!(
+        exit_status, 200,
+        "exit(0) must not become a 500, got body: {exit_body:?}"
+    );
+    assert!(
+        exit_body.contains("exited-cleanly"),
+        "output written before exit() must reach the client: {exit_body:?}"
+    );
+    assert!(
+        after.iter().all(|status| *status == 200),
+        "a status code leaked from one request into the next: {after:?}"
+    );
+    assert!(
+        !after_redirect.contains("location:"),
+        "a Location header leaked from the previous request:\n{after_redirect}"
+    );
+    assert!(
+        after_redirect.contains("200"),
+        "the status line leaked from the previous request:\n{after_redirect}"
     );
 }

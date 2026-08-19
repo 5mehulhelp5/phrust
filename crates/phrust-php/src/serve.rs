@@ -151,8 +151,8 @@ pub fn serve(
 
     let php_failed = executed.is_err();
     if php_failed && parts.status < 400 {
-        // A fatal error is the application failing, which is a 500. Anything
-        // PHP set itself (a deliberate 503, say) is left alone.
+        // PHP sets 500 itself when it reports a fatal, so this is only a
+        // backstop for the paths where it did not get that far.
         parts.status = 500;
     }
     Ok(Served { parts, php_failed })

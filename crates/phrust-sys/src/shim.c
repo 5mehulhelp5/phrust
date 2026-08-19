@@ -220,6 +220,13 @@ void phrust_request_shutdown(void)
 void phrust_sapi_activate(void)
 {
     sapi_activate();
+
+    /* sapi_activate() reinitialises the header list but leaves the status code
+     * alone, because a normal SAPI starts a fresh request each time. A reused
+     * child does not, so a 302 set by the previous request would still be in
+     * place for this one - and any response that does not set a status
+     * explicitly would silently inherit it. */
+    SG(sapi_headers).http_response_code = 200;
 }
 
 void phrust_sapi_deactivate(void)
@@ -232,21 +239,38 @@ void phrust_refresh_superglobals(void)
     php_hash_environment();
 }
 
+/* Errors that mean the script genuinely failed, as opposed to finishing early.
+ * Both unwind through zend_bailout, so the error state is what separates them. */
+#define PHRUST_FATAL_ERRORS \
+    (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR)
+
 int phrust_execute_file(const char *filename)
 {
     zend_file_handle file_handle;
     int rc = 0;
 
+    /* Cleared so the check after a bailout sees only this request's errors. */
+    PG(last_error_type) = 0;
+
     zend_stream_init_filename(&file_handle, filename);
 
     zend_first_try {
-        /* php_execute_script returns bool in PHP 8.x, not zend_result. */
+        /* php_execute_script returns bool in PHP 8.x, and it catches the
+         * bailout itself: both a fatal error and a plain exit() come back as
+         * false rather than unwinding to the zend_catch below. So the error
+         * state, not the control flow, is what separates them.
+         *
+         * Only a fatal is a failure. Symfony's Runtime — and a great deal of
+         * ordinary PHP — calls exit() at the end of a perfectly good response,
+         * and treating that as an error turns every 302 into a 500. */
         if (!php_execute_script(&file_handle)) {
-            rc = -1;
+            rc = (PG(last_error_type) & PHRUST_FATAL_ERRORS) ? -2 : -3;
         }
     } zend_catch {
-        /* A PHP fatal error or exit() longjmps here. */
-        rc = -2;
+        /* Kept even though php_execute_script currently swallows the bailout:
+         * anything else added here later must still be protected, because a
+         * longjmp through Rust frames is undefined behaviour. */
+        rc = (PG(last_error_type) & PHRUST_FATAL_ERRORS) ? -2 : -3;
     } zend_end_try();
 
     zend_destroy_file_handle(&file_handle);

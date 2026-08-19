@@ -132,3 +132,22 @@ concurrent load fails exactly the two requests they were serving and no others.
   resolved outside the document root fell through to the front controller
   instead of being refused, while `../` was refused. Both are refused now.
 - Documented in [serving applications](docs/serving-applications.md).
+
+### Verified against Symfony
+
+- `crates/phrust/tests/symfony_security.rs` runs a real Symfony 7 application
+  with the security bundle: session isolation under concurrency across four
+  workers, per-identity authorization (200 / 403 / 302), session fixation, and
+  logout. All hold.
+- Fixed: **every response was a 500**. Symfony's Runtime calls `exit()` at the
+  end of each request and the shim treated any bailout as a fatal, turning a 302
+  into a 500. PHP 8.5's `php_execute_script` catches the bailout itself and
+  returns `false` either way, so the two are now told apart by
+  `PG(last_error_type)`.
+- Fixed: **status codes leaked between requests on a reused child**.
+  `sapi_activate()` does not reset `http_response_code`, so a redirect stayed in
+  place for the next request, and any response not setting a status inherited it.
+- phrust now warns at startup when children are reused, because framework front
+  controllers are not re-executable and fail *silently* with an empty 200.
+- Logs now go to stderr rather than stdout.
+- Added [testing real applications](docs/testing-real-applications.md).
