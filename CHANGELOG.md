@@ -216,3 +216,22 @@ yet found. All of it is confined to `requests_per_child != 1`.
 - Fixed the measurement itself: `worker_pids_of()` filters on the master's
   socket path. Matching every phrust zygote on the machine counted other tests'
   servers and produced a convincing 16 kB per request that did not exist.
+
+### Warm boot measured against a real Symfony application
+
+- Added a Symfony warm-boot adapter (`docs/fixtures/symfony-demo/`): a boot
+  script that builds the kernel in the zygote, and a front controller that
+  handles a request with the kernel it inherited through `fork()`.
+- Symfony 8.1 demo runs correctly on it — homepage, login, blog, firewall.
+- **It is no faster.** Cold 14/16 ms, warm 14/15 ms. Instrumenting a cold
+  request shows why: autoload 0.19 ms, kernel boot 0.64 ms, handle 7.86 ms. The
+  bootstrap is 0.6 ms of a 9 ms request, because opcache already caches the
+  compiled container and php-fpm gets that too. A standalone `$kernel->boot()`
+  measures 18.4 ms only because a fresh CLI process has a cold opcache.
+- Recorded honestly in [warm boot](docs/warm-boot.md), including that Magento —
+  whose bootstrap executes rather than merely compiles — is the case that has to
+  be measured before any claim about warm boot is worth making.
+- Found while doing it: a boot script's `$_SERVER`/`$_ENV` entries are wiped by
+  the per-request superglobal rebuild, so Dotenv's values vanish and the
+  container throws `EnvNotFoundException`. The adapter snapshots and restores
+  them; documented as a general constraint.
