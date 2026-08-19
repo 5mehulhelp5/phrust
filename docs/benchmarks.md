@@ -29,6 +29,40 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — what fork-per-request actually costs
+
+Same warm 101 MB Magento zygote, a handler that does identical, realistic work
+and is re-executable, so both process models can be measured on equal footing.
+
+| | req/s | p50 |
+|---|---|---|
+| phrust, fork per request | 843 | 5 ms |
+| phrust, persistent worker | **8,320** | 0 ms |
+| nginx + php-fpm | **8,457** | 0 ms |
+
+**Fork-per-request costs about 1.07 ms per request** on this heap
+(1/843 − 1/8320). That closes the Magento gap: fork itself is 0.5 ms, the rest
+is copy-on-write faults as the request writes to inherited pages, and the whole
+1.55 ms deficit against php-fpm is accounted for.
+
+Two conclusions, and the second corrects an earlier claim on this page.
+
+**Fork-per-request is a 10× tax at realistic heap sizes.** It buys perfect
+isolation — nothing survives a request — but it is not free, and the cost grows
+with the size of the warm heap the design exists to create.
+
+**A persistent worker matches php-fpm here; it does not beat it.** The 50% lead
+measured earlier (36,062 against 24,218) was on a script doing no work, where
+server overhead is the whole measurement. Once a request does real work the two
+converge, because re-executing a small script is cheap for fpm too.
+
+So phrust beating php-fpm on a real application needs **both**: persistent
+workers *and* warm boot. Warm boot alone is worth ~12% and fork-per-request
+costs more than that. Persistent workers alone reach parity. Only together is
+there a reason to prefer phrust on throughput — and persistent workers are
+exactly what Magento (`Area code is already set`) and Symfony (`require_once`)
+prevent without a worker-mode contract and per-request state reset.
+
 ## 2026-08-19 — chasing the Magento gap, and three wrong answers
 
 Recorded because the wrong turns are the useful part. Each hypothesis was
