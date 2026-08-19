@@ -38,7 +38,7 @@ fn request(socket: &std::path::Path) -> String {
     body
 }
 
-fn field<'a>(response: &'a str, index: usize) -> &'a str {
+fn field(response: &str, index: usize) -> &str {
     response
         .split_whitespace()
         .nth(index)

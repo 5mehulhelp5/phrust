@@ -48,3 +48,26 @@ libraries. Sharing a `target/` between them produces confusing link errors, so
 | `crates/phrust` | Binary and CLI |
 | `fixtures/` | PHP fixture applications used by tests |
 | `docs/` | User and internals documentation |
+
+## The `unsafe` boundary
+
+`unsafe` is permitted in exactly three crates, and the compiler enforces the rest
+with `#![forbid(unsafe_code)]`. Audited on 2026-08-19:
+
+| Crate | `unsafe` occurrences | Why |
+|---|---|---|
+| `phrust-sys` | 13 | FFI declarations, the two callbacks PHP invokes, and the calls into the shim |
+| `phrust-zygote` | 3 | `fork()`, `_exit()`, `wait()` |
+| `phrust-php` | 0 | Safe wrappers only — it needs none |
+| `phrust-proto` | 0 | `forbid(unsafe_code)` |
+| `phrust-master` | 0 | `forbid(unsafe_code)` |
+| `phrust` | 0 | — |
+
+If this table grows, that is a design change and should be argued for, not
+absorbed. Re-check with:
+
+```bash
+for c in crates/*/; do
+  echo "$(basename $c): $(grep -rn unsafe $c/src/ | grep -v 'forbid(unsafe_code)' | wc -l)"
+done
+```

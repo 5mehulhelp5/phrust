@@ -20,11 +20,8 @@ pub(crate) fn serve(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
             }
         };
 
-        loop {
-            let Some(request) = read_request(&mut stream) else {
-                break; // the master closed this connection
-            };
-
+        // Ends when the master closes this connection.
+        while let Some(request) = read_request(&mut stream) {
             served += 1;
             let exiting = config.requests_per_child != 0 && served >= config.requests_per_child;
 

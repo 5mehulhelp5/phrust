@@ -128,6 +128,7 @@ fn serve(
     while !socket.exists() {
         if std::time::Instant::now() > deadline {
             let _ = zygote.kill();
+            let _ = zygote.wait();
             eprintln!("zygote did not bind {} in time", socket.display());
             std::process::exit(1);
         }
@@ -152,6 +153,8 @@ fn serve(
     let result = runtime.block_on(phrust_master::serve(listen, pool));
 
     let _ = zygote.kill();
+    // Reap it: a killed child that is never waited on becomes a zombie.
+    let _ = zygote.wait();
     let _ = std::fs::remove_file(&socket);
 
     if let Err(error) = result {
