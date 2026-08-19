@@ -29,6 +29,67 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — what worker mode would be worth on Magento
+
+The measurement that explains why every runtime in this comparison is stuck at
+roughly the same throughput, and what the prize is for escaping it.
+
+Magento forbids a second launch in one process — `Area code is already set`.
+That guard is a single private property, so reflection can clear it far enough
+to time what a warm worker *would* cost. This is a ceiling measurement, not a
+way to run Magento.
+
+```
+require bootstrap.php :   54.3 ms
+Bootstrap::create     :   94.0 ms
+launch #1             :  180.2 ms
+launch #2             :    1.1 ms
+launch #3             :    0.9 ms
+launch #4             :    0.7 ms
+launch #5             :    0.8 ms
+```
+
+**A second launch in a warm process costs ~1 ms.** In the server, where every
+request is a fresh process with warm opcache, `handle` costs 10 ms. That ~10×
+gap is what worker mode would recover, and no runtime in this comparison can
+currently take it.
+
+Compare **10 → 1**, not 180 → 1. The 180 ms first launch is a cold-opcache CLI
+process; php-fpm never pays that.
+
+### Why the benefit is application-dependent
+
+| | per-request bootstrap in a warm server | worth warming? |
+|---|---|---|
+| Symfony Demo | 0.64 ms of a 9 ms request | no |
+| Magento, 222 modules | ~9 ms of a 14.7 ms request | yes, ~10× |
+
+The saving is whatever the application rebuilds per process that opcache cannot
+cache — config merged across modules, plugin and interceptor lists, the DI graph,
+hundreds of objects instantiated before routing starts. It grows with module
+count. That is why FrankenPHP's worker mode is its headline feature, and why it
+buys nothing on a small Symfony app.
+
+### What it is not
+
+- **Not a working system.** Resetting the area code by reflection is not a state
+  reset. A real one must also handle the request and response objects, the
+  registry, sessions, and whatever 222 modules cached in memory. Correctness is
+  entirely unverified.
+- **Best case.** Same URL repeatedly, so the full page cache hits every time and
+  every in-memory cache is warm.
+
+### What it means for each runtime
+
+**FrankenPHP** would capture this ~10× through worker mode, which is exactly what
+it is for — but Magento cannot use worker mode, so what a Magento shop gets today
+is classic mode, measured below at 11% *behind* nginx + php-fpm.
+
+**phrust** chose fork-per-request precisely so state reset would be unnecessary.
+That works, and it costs 1.07 ms per request — but it also caps phrust near
+php-fpm forever, because every request starts a fresh process and pays the ~9 ms
+of first-launch work. The 10× is available only to whoever solves state reset.
+
 ## 2026-08-19 — Magento: php-fpm vs FrankenPHP vs phrust
 
 The full comparison. Same Magento 2.4-develop, 222 modules, DI compiled, **PHP
