@@ -12,6 +12,8 @@ path = "src/main.rs"
 phrust-master = { path = "../phrust-master" }
 phrust-zygote = { path = "../phrust-zygote" }
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

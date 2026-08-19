@@ -76,6 +76,20 @@ impl Server {
     }
 }
 
+/// Probes a port directly, for servers not started through `Server`.
+fn get_at(port: u16, path: &str) -> (u16, String) {
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s", "-g", "--path-as-is", "--max-time", "20", "-w", "\n%{http_code}",
+            &format!("http://127.0.0.1:{port}{path}"),
+        ])
+        .output()
+        .expect("curl");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    (status.trim().parse().unwrap_or(0), body.to_owned())
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         self.child.kill().ok();
@@ -143,4 +157,60 @@ fn nothing_outside_the_document_root_is_reachable() {
             "{path} leaked content containing {leaked:?}: {body:?}"
         );
     }
+}
+
+
+#[test]
+fn discovery_can_be_turned_off_in_the_configuration_file() {
+    // Symfony and Sylius want every request on the front controller: nothing
+    // else is reachable and there is no filesystem probe per request. Magento
+    // wants the opposite, because pub/static.php is a real entry point.
+    let port = 18152;
+    let dir = std::env::temp_dir().join(format!("phrust-config-{port}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let config = dir.join("phrust.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[server]\nlisten = \"127.0.0.1:{port}\"\n\n             [php]\ndocroot = \"{}\"\n\n             [routing]\ndiscover = false\n\n             [pool]\nchildren = 2\n",
+            workspace("fixtures/docroot")
+        ),
+    )
+    .expect("write config");
+
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args(["serve", "--config", config.to_str().expect("utf-8")])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get_at(port, "/").0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let root = get_at(port, "/");
+    let admin = get_at(port, "/wp-admin/index.php");
+    let asset = get_at(port, "/assets/style.css");
+    let traversal = get_at(port, "/../Cargo.toml");
+
+    server.kill().ok();
+    server.wait().ok();
+    std::fs::remove_dir_all(&dir).ok();
+
+    assert_eq!(root.0, 200, "the config file was not honoured at all");
+    assert!(root.1.contains("front-controller"), "{:?}", root.1);
+    assert!(
+        admin.1.contains("path_info=/wp-admin/index.php"),
+        "with discovery off a secondary entry point must not run: {:?}",
+        admin.1
+    );
+    assert!(
+        asset.1.contains("front-controller"),
+        "with discovery off a static file must not be served: {:?}",
+        asset.1
+    );
+    assert_ne!(
+        traversal.0, 200,
+        "the path refusals must still apply with discovery off"
+    );
 }

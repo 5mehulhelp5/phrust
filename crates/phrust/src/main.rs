@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
+mod config;
 mod supervisor;
 
+use config::Config;
 use supervisor::Supervisor;
 
 #[derive(Parser)]
@@ -21,28 +23,41 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Runs the HTTP server and its zygote.
+    ///
+    /// Every option may come from a `phrust.toml` instead; flags given here
+    /// override the file.
     Serve {
+        /// Configuration file to read.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Address to listen on.
-        #[arg(long, default_value = "0.0.0.0:8080")]
-        listen: SocketAddr,
+        #[arg(long)]
+        listen: Option<SocketAddr>,
         /// Script executed once, before any fork.
         #[arg(long)]
         boot: Option<PathBuf>,
         /// Script executed for every request. Use this or --docroot.
-        #[arg(long, required_unless_present = "docroot", conflicts_with = "docroot")]
+        #[arg(long, conflicts_with = "docroot")]
         handler: Option<PathBuf>,
         /// Document root to serve, resolving scripts and static files per request.
         #[arg(long)]
         docroot: Option<PathBuf>,
         /// Front controller inside the document root.
-        #[arg(long, default_value = "index.php")]
-        index: String,
+        #[arg(long)]
+        index: Option<String>,
+        /// Probe the document root for the requested path. Off sends every
+        /// request to the front controller.
+        #[arg(long)]
+        discover: Option<bool>,
+        /// Serve static files found in the document root.
+        #[arg(long)]
+        static_files: Option<bool>,
         /// Number of children.
-        #[arg(long, default_value_t = 4)]
-        children: usize,
+        #[arg(long)]
+        children: Option<usize>,
         /// Requests a child serves before exiting. 0 means unlimited.
-        #[arg(long, default_value_t = 1)]
-        requests_per_child: u32,
+        #[arg(long)]
+        requests_per_child: Option<u32>,
     },
     /// Runs only the zygote. Started by `serve`; not intended for direct use.
     #[command(hide = true)]
@@ -59,6 +74,9 @@ enum Command {
         /// Document root, when the master resolves scripts per request.
         #[arg(long)]
         docroot: Option<PathBuf>,
+        /// Newline-separated PHP ini overrides.
+        #[arg(long, default_value = "")]
+        ini: String,
         /// Number of children.
         #[arg(long)]
         children: usize,
@@ -88,11 +106,12 @@ fn main() {
             boot,
             handler,
             docroot,
+            ini,
             children,
             requests_per_child,
         } => {
             let config = phrust_zygote::ZygoteConfig {
-                ini: String::new(),
+                ini,
                 boot_script: boot,
                 handler_script: handler,
                 docroot,
@@ -106,33 +125,83 @@ fn main() {
             std::process::exit(1);
         }
         Command::Serve {
+            config,
             listen,
             boot,
             handler,
             docroot,
             index,
+            discover,
+            static_files,
             children,
             requests_per_child,
-        } => serve(listen, boot, handler, docroot, index, children, requests_per_child),
+        } => {
+            let mut settings = match &config {
+                Some(path) => match Config::load(path) {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(2);
+                    }
+                },
+                None => Config::default(),
+            };
+
+            // Flags override the file.
+            if let Some(listen) = listen {
+                settings.server.listen = listen;
+            }
+            if boot.is_some() {
+                settings.php.boot = boot;
+            }
+            if handler.is_some() {
+                settings.php.handler = handler;
+                settings.php.docroot = None;
+            }
+            if docroot.is_some() {
+                settings.php.docroot = docroot;
+                settings.php.handler = None;
+            }
+            if let Some(index) = index {
+                settings.php.index = index;
+            }
+            if let Some(discover) = discover {
+                settings.routing.discover = discover;
+            }
+            if let Some(static_files) = static_files {
+                settings.routing.static_files = static_files;
+            }
+            if let Some(children) = children {
+                settings.pool.children = children;
+            }
+            if let Some(requests_per_child) = requests_per_child {
+                settings.pool.requests_per_child = requests_per_child;
+            }
+
+            if settings.php.docroot.is_none() && settings.php.handler.is_none() {
+                eprintln!("set --docroot or --handler, or php.docroot in a config file");
+                std::process::exit(2);
+            }
+
+            serve(settings)
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serve(
-    listen: SocketAddr,
-    boot: Option<PathBuf>,
-    handler: Option<PathBuf>,
-    docroot: Option<PathBuf>,
-    index: String,
-    children: usize,
-    requests_per_child: u32,
-) {
+fn serve(settings: Config) {
+    let listen = settings.server.listen;
+    let boot = settings.php.boot.clone();
+    let docroot = settings.php.docroot.clone();
+    let index = settings.php.index.clone();
+    let children = settings.pool.children;
+    let requests_per_child = settings.pool.requests_per_child;
+
     // In document-root mode the child still needs a handler for the frames the
     // master sends with no script named; the front controller is the right one.
-    let handler = handler.unwrap_or_else(|| {
+    let handler = settings.php.handler.clone().unwrap_or_else(|| {
         docroot
             .as_ref()
-            .expect("clap requires one of --handler or --docroot")
+            .expect("one of docroot or handler is set by this point")
             .join(&index)
     });
     let socket = std::env::temp_dir().join(format!("phrust-{}.sock", std::process::id()));
@@ -148,6 +217,10 @@ fn serve(
         "--requests-per-child".into(),
         requests_per_child.to_string().into(),
     ];
+    if !settings.php.ini.is_empty() {
+        args.push("--ini".into());
+        args.push(settings.php.ini.clone().into());
+    }
     if let Some(docroot) = &docroot {
         args.push("--docroot".into());
         args.push(docroot.clone().into());
@@ -199,7 +272,10 @@ fn serve(
     let site = phrust_master::Site {
         docroot: docroot.clone(),
         index,
-        routing: phrust_master::Routing::default(),
+        routing: phrust_master::Routing {
+            discover: settings.routing.discover,
+            static_files: settings.routing.static_files,
+        },
     };
     let result = runtime.block_on(phrust_master::serve(listen, pool, site));
 

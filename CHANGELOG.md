@@ -173,3 +173,14 @@ concurrent load fails exactly the two requests they were serving and no others.
 - The path refusals (traversal, NUL bytes, dotfiles) are pure string checks and
   apply in both modes: a traversal attempt never arrives at the application as
   `PATH_INFO`.
+
+### Configuration file
+
+- `phrust serve --config phrust.toml`. Every setting has a flag that overrides
+  the file; an unknown key or section is an error naming it, rather than a
+  silent no-op.
+- `[routing] discover` turns document-root discovery on or off — Magento needs
+  it on for `pub/static.php`, Symfony and Sylius are better with it off.
+  `static_files` is separate, so a CDN can own assets while secondary entry
+  points still resolve.
+- Documented in [configuration](docs/configuration.md).

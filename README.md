@@ -28,6 +28,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
 - [Benchmarks](docs/benchmarks.md) — measured, caveats included
 - [Testing real applications](docs/testing-real-applications.md) — Symfony, session isolation, security
+- [Configuration](docs/configuration.md) — `phrust.toml`, routing, pool
 - [Serving applications](docs/serving-applications.md) — document root, routing, security rules
 - [Troubleshooting](docs/troubleshooting.md)
 - [Design spec](docs/superpowers/specs/2026-08-19-phrust-design.md)

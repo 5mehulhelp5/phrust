@@ -1,0 +1,235 @@
+//! The `phrust.toml` configuration file.
+//!
+//! Every field has a default, so a minimal file is a few lines. Command-line
+//! flags override the file, and an unknown key is an error rather than a
+//! silent no-op — a typo in a security-relevant setting must not look like it
+//! worked.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// A parsed `phrust.toml`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Listening address and related settings.
+    #[serde(default)]
+    pub server: Server,
+    /// What PHP runs.
+    #[serde(default)]
+    pub php: Php,
+    /// How request paths become scripts.
+    #[serde(default)]
+    pub routing: Routing,
+    /// Worker pool sizing.
+    #[serde(default)]
+    pub pool: Pool,
+}
+
+/// `[server]`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    /// Address to listen on.
+    #[serde(default = "default_listen")]
+    pub listen: SocketAddr,
+}
+
+/// `[php]`
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Php {
+    /// Document root to serve. Use this or `handler`.
+    pub docroot: Option<PathBuf>,
+    /// Front controller inside the document root.
+    #[serde(default = "default_index")]
+    pub index: String,
+    /// A single script that answers every request. Use this or `docroot`.
+    pub handler: Option<PathBuf>,
+    /// Script run once in the zygote, before any fork.
+    pub boot: Option<PathBuf>,
+    /// Newline-separated ini overrides.
+    #[serde(default)]
+    pub ini: String,
+}
+
+/// `[routing]`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Routing {
+    /// Probe the document root for the requested path.
+    ///
+    /// On: secondary entry points and static files are reachable — Magento
+    /// needs this for `pub/static.php`. Off: every request runs the front
+    /// controller, which is what Symfony and Sylius want.
+    #[serde(default = "yes")]
+    pub discover: bool,
+    /// Serve static files found in the document root. Only consulted when
+    /// `discover` is on.
+    #[serde(default = "yes")]
+    pub static_files: bool,
+}
+
+/// `[pool]`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pool {
+    /// Number of children, and therefore the concurrency limit.
+    #[serde(default = "default_children")]
+    pub children: usize,
+    /// Requests a child serves before exiting. `0` means never recycle.
+    #[serde(default = "default_requests_per_child")]
+    pub requests_per_child: u32,
+}
+
+fn default_listen() -> SocketAddr {
+    "0.0.0.0:8080".parse().expect("a valid default address")
+}
+fn default_index() -> String {
+    "index.php".to_owned()
+}
+fn yes() -> bool {
+    true
+}
+fn default_children() -> usize {
+    4
+}
+fn default_requests_per_child() -> u32 {
+    1
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            listen: default_listen(),
+        }
+    }
+}
+impl Default for Routing {
+    fn default() -> Self {
+        Self {
+            discover: yes(),
+            static_files: yes(),
+        }
+    }
+}
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            children: default_children(),
+            requests_per_child: default_requests_per_child(),
+        }
+    }
+}
+
+impl Config {
+    /// Reads and parses a configuration file.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        Self::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// Parses configuration from TOML text.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        match (&self.php.docroot, &self.php.handler) {
+            (None, None) => Err("set either php.docroot or php.handler".to_owned()),
+            (Some(_), Some(_)) => {
+                Err("set php.docroot or php.handler, not both".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_minimal_file_gets_sensible_defaults() {
+        let config = Config::parse("[php]\ndocroot = \"/srv/app/public\"\n").expect("parses");
+
+        assert_eq!(config.server.listen.port(), 8080);
+        assert_eq!(config.php.index, "index.php");
+        assert_eq!(config.pool.children, 4);
+        assert_eq!(
+            config.pool.requests_per_child, 1,
+            "the safe default must survive an unspecified file"
+        );
+        assert!(config.routing.discover);
+        assert!(config.routing.static_files);
+    }
+
+    #[test]
+    fn every_field_can_be_set() {
+        let config = Config::parse(
+            r#"
+            [server]
+            listen = "127.0.0.1:9000"
+
+            [php]
+            docroot = "/srv/app/public"
+            index = "app.php"
+            boot = "/srv/app/warm.php"
+            ini = "memory_limit=512M"
+
+            [routing]
+            discover = false
+            static_files = false
+
+            [pool]
+            children = 16
+            requests_per_child = 500
+            "#,
+        )
+        .expect("parses");
+
+        assert_eq!(config.server.listen.to_string(), "127.0.0.1:9000");
+        assert_eq!(config.php.index, "app.php");
+        assert_eq!(config.php.boot.as_deref(), Some(Path::new("/srv/app/warm.php")));
+        assert_eq!(config.php.ini, "memory_limit=512M");
+        assert!(!config.routing.discover);
+        assert!(!config.routing.static_files);
+        assert_eq!(config.pool.children, 16);
+        assert_eq!(config.pool.requests_per_child, 500);
+    }
+
+    #[test]
+    fn an_unknown_key_is_an_error_that_names_it() {
+        // A typo in a security-relevant setting must not look like it worked.
+        let error = Config::parse("[routing]\ndiscovery = true\n").expect_err("must be refused");
+        assert!(
+            error.contains("discovery"),
+            "the error must name the unknown key: {error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_section_is_an_error() {
+        let error = Config::parse("[php]\ndocroot = \"/a\"\n\n[cache]\nsize = 1\n")
+            .expect_err("must be refused");
+        assert!(error.contains("cache"), "the error must name the section: {error}");
+    }
+
+    #[test]
+    fn a_document_root_or_a_handler_is_required() {
+        let error = Config::parse("[pool]\nchildren = 2\n").expect_err("must be refused");
+        assert!(error.contains("docroot"), "{error}");
+    }
+
+    #[test]
+    fn a_document_root_and_a_handler_together_are_refused() {
+        let error = Config::parse("[php]\ndocroot = \"/a\"\nhandler = \"/a/i.php\"\n")
+            .expect_err("must be refused");
+        assert!(error.contains("not both"), "{error}");
+    }
+}
