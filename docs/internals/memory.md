@@ -107,6 +107,9 @@ What is known about it:
 - It **is** tied to building them: `variables_order=S` gives 0 B per request.
 - **opcache accounts for about 960 B of it**; without opcache 2.5 kB remains.
   The garbage collector is irrelevant.
+- It is **not the per-request interned string table**. Recycling it with
+  `zend_interned_strings_deactivate()` / `activate()` between requests runs
+  without crashing and changes the figure by nothing.
 
 Root cause not yet found. `a_reused_child_leaks_when_a_request_carries_parameters`
 pins the size so a regression is visible, and phrust warns at startup whenever
