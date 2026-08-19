@@ -26,6 +26,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 
 - [Development](docs/development.md) — how to build and test
 - [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
+- [Benchmarks](docs/benchmarks.md) — measured, caveats included
 - [Design spec](docs/superpowers/specs/2026-08-19-phrust-design.md)
 - [Implementation plan](docs/superpowers/plans/2026-08-19-phrust-v1.md)
 - Internals: [SAPI lifecycle](docs/internals/sapi-lifecycle.md), [fork model](docs/internals/fork-model.md), [protocol](docs/internals/protocol.md)
