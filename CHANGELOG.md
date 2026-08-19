@@ -64,3 +64,16 @@
 
 Verified by `crates/phrust/tests/resilience.rs`: killing two children under
 concurrent load fails exactly the two requests they were serving and no others.
+
+### Differential testing
+
+- Request variables are now verified against a reference PHP SAPI rather than
+  against our own expectations: the same fixture runs through phrust and through
+  `php-cgi`, and `$_SERVER`, `$_GET`, `$_POST`, `$_COOKIE` and `$_FILES` are
+  diffed. Covers repeated keys, nested array syntax, percent-encoding, `+` as
+  space, empty values, multi-cookie headers, and multipart uploads with array
+  field names. The diff is empty.
+- The comparison is itself tested, and the harness carries vacuity guards — one
+  of which immediately caught `curl` silently dropping every array parameter
+  through URL globbing.
+- Documented in [differential testing](docs/internals/differential-testing.md).

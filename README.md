@@ -33,6 +33,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
   [fork model](docs/internals/fork-model.md) ·
   [superglobals](docs/internals/superglobals.md) ·
   [failure model](docs/internals/failure-model.md) ·
+  [differential testing](docs/internals/differential-testing.md) ·
   [SAPI lifecycle](docs/internals/sapi-lifecycle.md) ·
   [protocol](docs/internals/protocol.md)
 
