@@ -1,0 +1,15 @@
+{
+	# No TLS: the benchmark is about PHP, not handshakes.
+	auto_https off
+	admin off
+	frankenphp {
+		# Matched to php-fpm's pm.max_children and phrust's --children.
+		num_threads 4
+	}
+}
+
+:8099 {
+	root /work/apps/magento/pub
+	encode
+	php_server
+}

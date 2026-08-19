@@ -29,6 +29,52 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — Magento: php-fpm vs FrankenPHP vs phrust
+
+The full comparison. Same Magento 2.4-develop, 222 modules, DI compiled, **PHP
+8.5.9 in all three** (FrankenPHP v1.12.7 bundles the same version phrust embeds),
+four workers each, opcache verified active everywhere, all returning identical
+27,201-byte responses. `ab -k -c4 -n400`, three repetitions, medians.
+
+| | req/s | p50 | p99 | procs | Σ RSS | Σ PSS |
+|---|---|---|---|---|---|---|
+| **nginx + php-fpm** | **426** | 9 ms | 13 ms | 4 | 228 MB | **73 MB** |
+| FrankenPHP (classic) | 378 | 10 ms | 14 ms | 1 | 161 MB | 161 MB |
+| phrust (warm zygote) | 259 | 15 ms | 18 ms | 5 | 310 MB | 87 MB |
+| phrust (cold) | 239 | 17 ms | 18 ms | 5 | 73 MB | 25 MB |
+
+**php-fpm wins on throughput and on memory.** The oldest, least interesting
+stack in the comparison is the best on both axes.
+
+Three things worth drawing out.
+
+**FrankenPHP does not beat php-fpm either** — 378 against 426, about 11% behind.
+In classic mode it re-executes `index.php` per request exactly as fpm does, so
+there is nothing structural for it to win with. Its advantage is worker mode,
+and Magento cannot use worker mode: `Area code is already set` on the second
+launch in a process. The same wall phrust hit.
+
+**Threads are not automatically cheaper than processes.** FrankenPHP runs PHP in
+threads inside one process and pays 161 MB. php-fpm's four separate processes
+pay 73 MB, because they share a large opcache segment and a single process has
+nothing to share it with. The premise that phrust's copy-on-write sharing is a
+decisive memory advantage does not survive this table either — 87 MB against
+fpm's 73 MB.
+
+(phrust cold's 25 MB is not an advantage: with `requests_per_child = 1` and no
+boot script, children are recycled constantly and an instantaneous sample
+catches short-lived processes. It measures churn.)
+
+**The honest position.** On Magento today, phrust is 39% slower than nginx +
+php-fpm and uses slightly more memory. Both deficits trace to fork-per-request
+costing ~1.07 ms (measured below), which buys isolation that php-fpm gets for
+free by simply never sharing state in the first place.
+
+What would change the picture is the one thing neither phrust nor FrankenPHP can
+currently do with Magento: keep a worker warm across requests. That needs a
+worker-mode contract and per-request state reset, and it is the only remaining
+path to a throughput argument.
+
 ## 2026-08-19 — what fork-per-request actually costs
 
 Same warm 101 MB Magento zygote, a handler that does identical, realistic work
