@@ -17,3 +17,9 @@
 - `phrust-zygote`: boots PHP once and forks children that inherit the warm heap.
   Verified: eight requests across forked children observe a single `boot_id`,
   and a 300ms bootstrap is paid exactly once.
+- `phrust-master`: HTTP/1 termination with hyper, dispatching to children.
+- `phrust`: `serve` and `zygote` subcommands. The walking skeleton runs
+  end to end; see [the demo](docs/demo.md).
+- Fixed: relative script paths failed to open, because `php_execute_script()`
+  chdirs into the script's own directory before opening it, resolving a
+  relative path twice. Paths are now canonicalised before reaching PHP.

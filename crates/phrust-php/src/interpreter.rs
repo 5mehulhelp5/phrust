@@ -12,6 +12,14 @@ pub enum PhpError {
     /// A script path was not valid UTF-8.
     #[error("script path is not valid UTF-8: {0}")]
     Path(String),
+    /// A script path could not be resolved to an absolute path.
+    #[error("cannot resolve script path {path}: {source}")]
+    Script {
+        /// The path as given.
+        path: String,
+        /// Why it could not be resolved.
+        source: std::io::Error,
+    },
 }
 
 /// The PHP engine. There is exactly one per process, and it never shuts down
@@ -88,9 +96,18 @@ impl Drop for Request<'_> {
 /// This is what a forked child calls: the zygote left a request open so the
 /// booted application would survive `fork()`, and the child continues inside it.
 pub fn execute_in_current_request(path: &Path) -> Result<Vec<u8>, PhpError> {
-    let path_str = path
+    // `php_execute_script()` chdirs into the script's own directory *before*
+    // opening it (matching php-fpm, which real applications depend on). A
+    // relative path is therefore resolved twice and fails to open. Resolving
+    // to an absolute path here makes relative paths work and keeps the chdir
+    // behaviour applications expect.
+    let absolute = path.canonicalize().map_err(|source| PhpError::Script {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let path_str = absolute
         .to_str()
-        .ok_or_else(|| PhpError::Path(path.display().to_string()))?;
+        .ok_or_else(|| PhpError::Path(absolute.display().to_string()))?;
     // Discard output from any previous script in this request.
     let _ = phrust_sys::take_output();
     phrust_sys::execute_file(path_str)?;

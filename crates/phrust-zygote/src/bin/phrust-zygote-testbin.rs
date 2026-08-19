@@ -21,8 +21,8 @@ fn main() {
         requests_per_child: args[5].parse().expect("requests_per_child"),
     };
 
-    if let Err(error) = phrust_zygote::run(config) {
-        eprintln!("zygote failed: {error}");
-        std::process::exit(1);
-    }
+    // `run` returns `Result<Infallible, _>`: it only ever returns on failure.
+    let Err(error) = phrust_zygote::run(config);
+    eprintln!("zygote failed: {error}");
+    std::process::exit(1);
 }
