@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/phrust-proto", "crates/phrust-sys"]
+members = ["crates/phrust-proto", "crates/phrust-sys", "crates/phrust-php", "crates/phrust-zygote"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,28 @@
+//! Minimal single-threaded zygote host, used by the integration tests.
+//!
+//! The test harness is multithreaded, and `fork()` from a threaded process is
+//! precisely what this design forbids, so the zygote must be spawned as its own
+//! process rather than called in-process.
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    assert_eq!(
+        args.len(),
+        6,
+        "usage: phrust-zygote-testbin <socket> <boot.php> <handler.php> <children> <requests_per_child>"
+    );
+
+    let config = phrust_zygote::ZygoteConfig {
+        ini: String::new(),
+        boot_script: Some(args[2].clone().into()),
+        handler_script: args[3].clone().into(),
+        socket_path: args[1].clone().into(),
+        children: args[4].parse().expect("children"),
+        requests_per_child: args[5].parse().expect("requests_per_child"),
+    };
+
+    if let Err(error) = phrust_zygote::run(config) {
+        eprintln!("zygote failed: {error}");
+        std::process::exit(1);
+    }
+}

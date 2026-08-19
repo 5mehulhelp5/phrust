@@ -6,3 +6,8 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["alloc"] }
+
+[dev-dependencies]
+proptest = "1"

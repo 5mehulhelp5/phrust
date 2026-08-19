@@ -1,0 +1,12 @@
+[package]
+name = "phrust-zygote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phrust-php = { path = "../phrust-php" }
+phrust-proto = { path = "../phrust-proto" }
+libc = "0.2"
+thiserror.workspace = true
+tracing.workspace = true

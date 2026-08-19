@@ -1,0 +1,9 @@
+[package]
+name = "phrust-php"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phrust-sys = { path = "../phrust-sys" }
+thiserror.workspace = true
