@@ -1,0 +1,35 @@
+# phrust
+
+A Rust HTTP/1 server that embeds PHP and boots your application **once**.
+
+A single-threaded zygote process starts the PHP engine, runs your bootstrap, and
+then forks children that inherit the warm heap copy-on-write. Requests are served
+by children that never re-run the bootstrap — the cost PHP normally pays on every
+single request.
+
+phrust is an alternative to FrankenPHP. It is honest about where the wins are:
+PHP itself remains the bottleneck, and the point is **application compatibility**,
+not microseconds. See [the design](docs/superpowers/specs/2026-08-19-phrust-design.md).
+
+## Status
+
+Early. The walking skeleton runs; see [docs/demo.md](docs/demo.md).
+
+## Quick start
+
+```bash
+docker compose build dev
+docker compose run --rm dev cargo test --workspace -- --test-threads=1
+```
+
+## Documentation
+
+- [Development](docs/development.md) — how to build and test
+- [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
+- [Design spec](docs/superpowers/specs/2026-08-19-phrust-design.md)
+- [Implementation plan](docs/superpowers/plans/2026-08-19-phrust-v1.md)
+- Internals: [SAPI lifecycle](docs/internals/sapi-lifecycle.md), [fork model](docs/internals/fork-model.md), [protocol](docs/internals/protocol.md)
+
+## Licence
+
+MIT

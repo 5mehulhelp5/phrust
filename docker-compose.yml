@@ -1,0 +1,17 @@
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    volumes:
+      - .:/work
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/work/target
+    working_dir: /work
+    user: "${PHRUST_UID:-1000}:${PHRUST_GID:-1000}"
+    ports:
+      - "8080:8080"
+
+volumes:
+  cargo-registry:
+  target:
