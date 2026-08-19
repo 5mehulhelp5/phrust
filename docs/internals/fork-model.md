@@ -79,6 +79,16 @@ Children inherit the zygote's open descriptors. If a boot script opens a MySQL
 or Redis connection, **every child shares that socket** and they will corrupt
 each other's protocol streams.
 
-The rule is: a boot script must not open network connections. Task 15 in the
-implementation plan adds a `/proc/self/fd` diagnostic that refuses to start when
-one appears, so this fails loudly instead of subtly.
+The rule is: a boot script must not open network connections. The zygote
+snapshots `/proc/self/fd` either side of the boot script and **refuses to
+start** if a socket appeared, naming the descriptor and, where the kernel will
+say, what it is connected to:
+
+```
+the boot script left sockets open, which every forked child would share:
+  fd 5: socket:[68104878] - TCP connection to 127.0.0.1:3306
+```
+
+Failing at startup is far kinder than the alternative, which is intermittent
+protocol corruption that looks like a database bug. See
+[troubleshooting](../troubleshooting.md).

@@ -35,6 +35,9 @@ pub enum ZygoteError {
     /// `fork()` failed.
     #[error("fork failed: {0}")]
     Fork(std::io::Error),
+    /// The boot script left sockets open, which children would share.
+    #[error("{0}")]
+    BootOpenedSockets(String),
 }
 
 /// Runs the zygote. Never returns under normal operation.
@@ -57,12 +60,20 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
     let mut request = engine.begin_request()?;
 
     if let Some(boot_script) = &config.boot_script {
+        let before = crate::fdcheck::open_descriptors();
         let output = request.execute(boot_script)?;
+        let after = crate::fdcheck::open_descriptors();
+
         if !output.is_empty() {
             tracing::warn!(
                 bytes = output.len(),
                 "boot script produced output; it was discarded"
             );
+        }
+
+        // Refuse to serve rather than let every child share one connection.
+        if let Some(report) = crate::fdcheck::sockets_opened_between(&before, &after) {
+            return Err(ZygoteError::BootOpenedSockets(report));
         }
     }
 

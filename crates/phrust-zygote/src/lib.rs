@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 mod child;
+mod fdcheck;
 mod process;
 mod zygote;
 

@@ -27,6 +27,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Development](docs/development.md) — how to build and test
 - [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
 - [Benchmarks](docs/benchmarks.md) — measured, caveats included
+- [Troubleshooting](docs/troubleshooting.md)
 - [Design spec](docs/superpowers/specs/2026-08-19-phrust-design.md)
 - [Implementation plan](docs/superpowers/plans/2026-08-19-phrust-v1.md)
 - Internals: [warm request mechanism](docs/internals/warm-request-mechanism.md) ·

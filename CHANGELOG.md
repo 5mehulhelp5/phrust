@@ -88,3 +88,14 @@ concurrent load fails exactly the two requests they were serving and no others.
   (773 MB vs 772 MB Σ RSS), **6.5× the real cost** (669 MB vs 102 MB Σ PSS).
 - Documented in [memory](docs/internals/memory.md), including what erodes
   sharing over a child's lifetime.
+
+### File descriptor hygiene
+
+- The zygote snapshots `/proc/self/fd` either side of the boot script and
+  refuses to start if a socket appeared, naming the descriptor and resolving it
+  against `/proc/net/{tcp,tcp6,unix}` so the message says *what* is connected.
+  Children inherit such a socket, and several processes writing into one
+  connection interleave their bytes — corruption that looks like a database bug
+  rather than a server bug.
+- Files are deliberately not reported: an inherited log file is harmless.
+- Added [troubleshooting](docs/troubleshooting.md).
