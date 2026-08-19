@@ -44,7 +44,15 @@ pub enum ZygoteError {
 /// process copies only the calling thread, leaving any lock held by another
 /// thread permanently locked in the child. phrust's entire design depends on
 /// this function running in a process that has never started a thread.
-pub fn run(config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
+pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
+    // Resolve the handler once. PHP's `php_execute_script` chdirs into the
+    // script's directory before opening it, so a relative path would resolve
+    // twice and fail; doing it here also keeps it off the request path.
+    config.handler_script = config
+        .handler_script
+        .canonicalize()
+        .map_err(ZygoteError::Socket)?;
+
     let engine = Interpreter::boot(&config.ini)?;
     let mut request = engine.begin_request()?;
 

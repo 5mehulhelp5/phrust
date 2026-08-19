@@ -48,14 +48,30 @@ fn read_request(stream: &mut UnixStream) -> Option<PhpRequest> {
 
 fn respond(
     stream: &mut UnixStream,
-    _request: &PhpRequest,
+    request: &PhpRequest,
     config: &ZygoteConfig,
     exiting: bool,
 ) -> bool {
-    // Task 8 populates $_SERVER from `_request`. The skeleton runs the handler
-    // in the interpreter the zygote left warm.
-    let body = match phrust_php::execute_in_current_request(&config.handler_script) {
-        Ok(body) => body,
+    let http = phrust_php::HttpRequest {
+        method: request.method.clone(),
+        uri: request.uri.clone(),
+        query: request.query.clone(),
+        headers: request.headers.clone(),
+        body: request.body.clone(),
+        remote_addr: request.remote_addr.clone(),
+    };
+
+    // On its last request the child runs PHP's full shutdown, so sessions are
+    // written back and shutdown functions fire. On any other request that would
+    // free the request arena and destroy the booted application.
+    let end = if exiting {
+        phrust_php::RequestEnd::Final
+    } else {
+        phrust_php::RequestEnd::Reuse
+    };
+
+    let response = match phrust_php::serve(&http, &config.handler_script, end) {
+        Ok(response) => response,
         Err(error) => {
             let _ = stream.write_all(&encode(&Frame::Fatal(error.to_string())));
             return false;
@@ -64,10 +80,10 @@ fn respond(
 
     let frames = [
         Frame::ResponseHead {
-            status: 200,
-            headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
+            status: response.status,
+            headers: response.headers,
         },
-        Frame::ResponseChunk(body),
+        Frame::ResponseChunk(response.body),
         Frame::ResponseEnd {
             child_exiting: exiting,
         },

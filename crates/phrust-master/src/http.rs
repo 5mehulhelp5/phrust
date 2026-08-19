@@ -29,10 +29,13 @@ pub async fn serve(listen: SocketAddr, pool: Arc<Pool>) -> Result<(), MasterErro
     tracing::info!(%listen, "phrust listening");
 
     loop {
-        let (stream, _peer) = listener.accept().await?;
+        let (stream, peer) = listener.accept().await?;
         let pool = Arc::clone(&pool);
+        let remote_addr = peer.ip().to_string();
         tokio::spawn(async move {
-            let service = service_fn(move |request| handle(request, Arc::clone(&pool)));
+            let service = service_fn(move |request| {
+                handle(request, Arc::clone(&pool), remote_addr.clone())
+            });
             if let Err(error) = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
                 .await
@@ -46,6 +49,7 @@ pub async fn serve(listen: SocketAddr, pool: Arc<Pool>) -> Result<(), MasterErro
 async fn handle(
     request: Request<Incoming>,
     pool: Arc<Pool>,
+    remote_addr: String,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().as_str().to_owned();
     let uri = request.uri().path().to_owned();
@@ -72,6 +76,7 @@ async fn handle(
         query,
         headers,
         body,
+        remote_addr,
     };
 
     match pool.dispatch(php_request).await {

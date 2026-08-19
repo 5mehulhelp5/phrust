@@ -5,8 +5,10 @@
 #include <main/php_main.h>
 #include <main/php_variables.h>
 #include <main/php_ini.h>
+#include <main/php_output.h>
 #include <Zend/zend_API.h>
 #include <Zend/zend_stream.h>
+#include <ext/session/php_session.h>
 
 #include <string.h>
 #include <stdlib.h>
@@ -14,6 +16,64 @@
 /* Implemented in Rust (crates/phrust-sys/src/lib.rs). */
 extern size_t phrust_rs_ub_write(const char *str, size_t len);
 extern void phrust_rs_log_message(const char *message, int syslog_type_int);
+extern void phrust_rs_register_variables(void *track_vars_array);
+extern void phrust_rs_header(const char *line, size_t len);
+extern void phrust_rs_status(int status);
+extern size_t phrust_rs_read_post(char *buffer, size_t count_bytes);
+
+/* ------------------------------------------------------------------------ */
+/* Request info storage                                                      */
+/*                                                                           */
+/* SG(request_info) holds borrowed `char *`. PHP frees the fields it creates  */
+/* itself (content_type_dup, auth_*), but never these, exactly as the cgi and */
+/* fpm SAPIs assume. So the shim owns them and frees them on the next set.    */
+/* ------------------------------------------------------------------------ */
+
+/* SAPI_API sapi_activate() only creates the request-body stream when
+ * SG(server_context) is non-NULL - it uses it as "is there really a request
+ * here?". Other SAPIs point it at their per-request context; phrust keeps its
+ * request state on the Rust side, so a stable sentinel address is enough. */
+static int phrust_server_context = 0;
+
+static char *ri_method = NULL;
+static char *ri_uri = NULL;
+static char *ri_query = NULL;
+static char *ri_content_type = NULL;
+static char *ri_cookies = NULL;
+
+static char *replace(char **slot, const char *value)
+{
+    free(*slot);
+    *slot = value ? strdup(value) : NULL;
+    return *slot;
+}
+
+void phrust_set_request_info(const char *method,
+                             const char *request_uri,
+                             const char *query_string,
+                             const char *content_type,
+                             size_t content_length,
+                             const char *cookies)
+{
+    SG(request_info).request_method = replace(&ri_method, method);
+    SG(request_info).request_uri = replace(&ri_uri, request_uri);
+    SG(request_info).query_string = replace(&ri_query, query_string);
+    SG(request_info).content_type = replace(&ri_content_type, content_type);
+    SG(request_info).cookie_data = replace(&ri_cookies, cookies);
+    SG(request_info).content_length = (zend_long) content_length;
+    SG(request_info).path_translated = ri_uri;
+    SG(request_info).proto_num = 1001;
+    SG(server_context) = &phrust_server_context;
+}
+
+void phrust_register_variable(const char *name, const char *value, void *track_vars_array)
+{
+    php_register_variable((char *) name, (char *) value, (zval *) track_vars_array);
+}
+
+/* ------------------------------------------------------------------------ */
+/* SAPI callbacks                                                            */
+/* ------------------------------------------------------------------------ */
 
 static size_t sapi_phrust_ub_write(const char *str, size_t str_length)
 {
@@ -32,19 +92,34 @@ static void sapi_phrust_log_message(const char *message, int syslog_type_int)
 
 static int sapi_phrust_send_headers(sapi_headers_struct *sapi_headers)
 {
-    (void) sapi_headers;
-    /* Task 9 replaces this with real header capture. */
+    sapi_header_struct *header;
+    zend_llist_position pos;
+
+    phrust_rs_status(sapi_headers->http_response_code);
+
+    header = (sapi_header_struct *) zend_llist_get_first_ex(&sapi_headers->headers, &pos);
+    while (header != NULL) {
+        phrust_rs_header(header->header, header->header_len);
+        header = (sapi_header_struct *) zend_llist_get_next_ex(&sapi_headers->headers, &pos);
+    }
+
     return SAPI_HEADER_SENT_SUCCESSFULLY;
 }
 
 static char *sapi_phrust_read_cookies(void)
 {
-    return NULL;
+    return ri_cookies;
+}
+
+static size_t sapi_phrust_read_post(char *buffer, size_t count_bytes)
+{
+    return phrust_rs_read_post(buffer, count_bytes);
 }
 
 static void sapi_phrust_register_variables(zval *track_vars_array)
 {
     php_import_environment_variables(track_vars_array);
+    phrust_rs_register_variables((void *) track_vars_array);
 }
 
 static int sapi_phrust_startup(sapi_module_struct *sapi_module)
@@ -67,7 +142,7 @@ static sapi_module_struct phrust_sapi_module = {
     NULL,                            /* header_handler */
     sapi_phrust_send_headers,        /* send_headers */
     NULL,                            /* send_header */
-    NULL,                            /* read_post */
+    sapi_phrust_read_post,           /* read_post */
     sapi_phrust_read_cookies,        /* read_cookies */
     sapi_phrust_register_variables,  /* register_server_variables */
     sapi_phrust_log_message,         /* log_message */
@@ -85,7 +160,14 @@ static const char PHRUST_INI_DEFAULTS[] =
     "output_buffering=0\n"
     "implicit_flush=1\n"
     "max_execution_time=0\n"
-    "register_argc_argv=0\n";
+    "register_argc_argv=0\n"
+    /* Critical for worker mode. With JIT auto-globals (the default), the
+     * $_SERVER/$_GET/$_POST callbacks fire at *compile* time, so a script
+     * compiled during request 1 and reused for request 2 would keep request
+     * 1's superglobals forever. Turning JIT off makes
+     * zend_activate_auto_globals() rebuild them eagerly on every request,
+     * which is what php_hash_environment() is called for. */
+    "auto_globals_jit=0\n";
 
 int phrust_php_init(const char *ini_overrides)
 {
@@ -124,25 +206,30 @@ const char *phrust_php_version(void)
 
 int phrust_request_startup(void)
 {
-    /* Task 8 fills SG(request_info) properly. The skeleton needs only enough
-     * for the engine to accept the request.
-     *
-     * SG(options) is deliberately left alone. PHP 8.5 defines only
-     * SAPI_OPTION_NO_CHDIR, and php-fpm does chdir into the script's
-     * directory, so matching that behaviour keeps the differential tests
-     * (Task 18) honest. Header suppression is unnecessary because
-     * sapi_phrust_send_headers is currently a no-op. */
-    SG(request_info).request_method = "GET";
-    SG(request_info).query_string = NULL;
-    SG(request_info).request_uri = NULL;
-    SG(request_info).content_type = NULL;
-    SG(request_info).content_length = 0;
-    SG(sapi_headers).http_response_code = 200;
-
     if (php_request_startup() == FAILURE) {
         return -1;
     }
     return 0;
+}
+
+void phrust_request_shutdown(void)
+{
+    php_request_shutdown(NULL);
+}
+
+void phrust_sapi_activate(void)
+{
+    sapi_activate();
+}
+
+void phrust_sapi_deactivate(void)
+{
+    sapi_deactivate();
+}
+
+void phrust_refresh_superglobals(void)
+{
+    php_hash_environment();
 }
 
 int phrust_execute_file(const char *filename)
@@ -166,7 +253,53 @@ int phrust_execute_file(const char *filename)
     return rc;
 }
 
-void phrust_request_shutdown(void)
+/* Closes any active session.
+ *
+ * A reused child never runs PHP's request shutdown, so ext/session's
+ * RSHUTDOWN - which is what normally writes the session back and clears
+ * PS(session_status) - never fires. Without this, the next request on the same
+ * child finds a session already active, ignores its own session id, and is
+ * served the PREVIOUS request's session. That is a cross-user data leak, so
+ * phrust closes the session itself rather than trusting the application to. */
+static void phrust_close_session(void)
 {
-    php_request_shutdown(NULL);
+    zval function_name, retval;
+
+    /* ext/session may not be loaded at all. */
+    if (zend_hash_str_find_ptr(EG(function_table), "session_write_close",
+                               sizeof("session_write_close") - 1) == NULL) {
+        return;
+    }
+
+    ZVAL_STRING(&function_name, "session_write_close");
+    if (call_user_function(NULL, NULL, &function_name, &retval, 0, NULL) == SUCCESS) {
+        zval_ptr_dtor(&retval);
+    }
+    zval_ptr_dtor(&function_name);
+
+    /* session_write_close() ends the session but leaves PS(id) set, because
+     * clearing it is ext/session's RSHUTDOWN job and RSHUTDOWN never runs on a
+     * reused child. A stale PS(id) makes the next session_start() resume the
+     * PREVIOUS request's session and ignore the incoming cookie entirely.
+     * This is the same release ext/session performs in
+     * php_rshutdown_session_globals(). */
+    if (PS(id) != NULL) {
+        zend_string_release(PS(id));
+        PS(id) = NULL;
+    }
+}
+
+void phrust_finish_request_output(void)
+{
+    zend_first_try {
+        phrust_close_session();
+        /* End output buffers and flush, which is what makes send_headers fire
+         * for responses that never wrote a byte. */
+        php_output_end_all();
+        php_output_flush_all();
+        if (!SG(headers_sent)) {
+            sapi_send_headers();
+        }
+    } zend_catch {
+    } zend_end_try();
 }

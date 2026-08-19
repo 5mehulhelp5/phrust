@@ -19,6 +19,7 @@ fn request(socket: &std::path::Path) -> String {
         query: String::new(),
         headers: Vec::new(),
         body: Vec::new(),
+        remote_addr: "127.0.0.1".into(),
     });
     stream.write_all(&encode(&frame)).expect("send request");
 

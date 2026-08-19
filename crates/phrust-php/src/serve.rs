@@ -1,0 +1,141 @@
+//! Turning an HTTP request into a PHP request, and PHP's output into a response.
+//!
+//! This is where CGI's `$_SERVER` conventions live. The child stays thin: it
+//! moves bytes, and this module knows what PHP expects to find.
+
+use std::path::Path;
+
+use phrust_sys::{RequestEnd, RequestInfo, ResponseParts};
+
+use crate::interpreter::PhpError;
+
+/// One HTTP request, as the master received it.
+#[derive(Debug, Clone)]
+pub struct HttpRequest {
+    /// HTTP method, uppercase.
+    pub method: String,
+    /// Path component of the request target.
+    pub uri: String,
+    /// Raw query string, without the leading `?`.
+    pub query: String,
+    /// Request headers, in the order received.
+    pub headers: Vec<(String, String)>,
+    /// Request body.
+    pub body: Vec<u8>,
+    /// Peer address, for `REMOTE_ADDR`.
+    pub remote_addr: String,
+}
+
+/// Translates a header name to its CGI `$_SERVER` key.
+///
+/// `Content-Type` and `Content-Length` are the two headers CGI exposes without
+/// the `HTTP_` prefix; everything else gets it.
+fn cgi_key(name: &str) -> String {
+    let upper: String = name
+        .chars()
+        .map(|c| if c == '-' { '_' } else { c.to_ascii_uppercase() })
+        .collect();
+    match upper.as_str() {
+        "CONTENT_TYPE" | "CONTENT_LENGTH" => upper,
+        _ => format!("HTTP_{upper}"),
+    }
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+/// Serves one request through the already-booted interpreter.
+///
+/// `script` must be absolute; the caller resolves it once rather than per
+/// request. `end` decides whether PHP's shutdown sequence runs — see
+/// [`RequestEnd`].
+pub fn serve(
+    request: &HttpRequest,
+    script: &Path,
+    end: RequestEnd,
+) -> Result<ResponseParts, PhpError> {
+    let script_path = script
+        .to_str()
+        .ok_or_else(|| PhpError::Path(script.display().to_string()))?;
+    let script_name = script
+        .file_name()
+        .map(|name| format!("/{}", name.to_string_lossy()))
+        .unwrap_or_else(|| "/index.php".to_owned());
+    let document_root = script
+        .parent()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+
+    let request_uri = if request.query.is_empty() {
+        request.uri.clone()
+    } else {
+        format!("{}?{}", request.uri, request.query)
+    };
+
+    let host = header(&request.headers, "host").unwrap_or("localhost");
+    let (server_name, server_port) = match host.rsplit_once(':') {
+        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => (name, port),
+        _ => (host, "80"),
+    };
+
+    let mut server_vars = vec![
+        ("REQUEST_METHOD".to_owned(), request.method.clone()),
+        ("REQUEST_URI".to_owned(), request_uri),
+        ("QUERY_STRING".to_owned(), request.query.clone()),
+        ("SCRIPT_NAME".to_owned(), script_name.clone()),
+        ("PHP_SELF".to_owned(), script_name),
+        ("SCRIPT_FILENAME".to_owned(), script_path.to_owned()),
+        ("DOCUMENT_ROOT".to_owned(), document_root),
+        ("SERVER_PROTOCOL".to_owned(), "HTTP/1.1".to_owned()),
+        (
+            "SERVER_SOFTWARE".to_owned(),
+            concat!("phrust/", env!("CARGO_PKG_VERSION")).to_owned(),
+        ),
+        ("SERVER_NAME".to_owned(), server_name.to_owned()),
+        ("SERVER_PORT".to_owned(), server_port.to_owned()),
+        ("REMOTE_ADDR".to_owned(), request.remote_addr.clone()),
+        ("GATEWAY_INTERFACE".to_owned(), "CGI/1.1".to_owned()),
+    ];
+    for (name, value) in &request.headers {
+        server_vars.push((cgi_key(name), value.clone()));
+    }
+
+    let info = RequestInfo {
+        method: request.method.clone(),
+        uri: request.uri.clone(),
+        query: request.query.clone(),
+        content_type: header(&request.headers, "content-type").map(str::to_owned),
+        cookies: header(&request.headers, "cookie").map(str::to_owned),
+        server_vars,
+        body: request.body.clone(),
+    };
+
+    phrust_sys::begin_request(&info)?;
+    let executed = phrust_sys::execute_file(script_path);
+    // Finish the request even when the script failed: PHP may have produced a
+    // partial response and, on a final request, shutdown must still run.
+    let parts = phrust_sys::finish_request(end);
+    executed?;
+    Ok(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cgi_key;
+
+    #[test]
+    fn content_headers_lose_the_http_prefix() {
+        assert_eq!(cgi_key("Content-Type"), "CONTENT_TYPE");
+        assert_eq!(cgi_key("content-length"), "CONTENT_LENGTH");
+    }
+
+    #[test]
+    fn other_headers_keep_it() {
+        assert_eq!(cgi_key("X-Test"), "HTTP_X_TEST");
+        assert_eq!(cgi_key("Accept-Encoding"), "HTTP_ACCEPT_ENCODING");
+    }
+}

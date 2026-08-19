@@ -6,5 +6,8 @@
 #![warn(missing_docs)]
 
 mod interpreter;
+mod serve;
 
 pub use interpreter::{Interpreter, PhpError, Request, execute_in_current_request};
+pub use phrust_sys::{RequestEnd, ResponseParts};
+pub use serve::{HttpRequest, serve};

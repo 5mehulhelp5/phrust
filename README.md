@@ -29,7 +29,11 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Benchmarks](docs/benchmarks.md) — measured, caveats included
 - [Design spec](docs/superpowers/specs/2026-08-19-phrust-design.md)
 - [Implementation plan](docs/superpowers/plans/2026-08-19-phrust-v1.md)
-- Internals: [SAPI lifecycle](docs/internals/sapi-lifecycle.md), [fork model](docs/internals/fork-model.md), [protocol](docs/internals/protocol.md)
+- Internals: [warm request mechanism](docs/internals/warm-request-mechanism.md) ·
+  [fork model](docs/internals/fork-model.md) ·
+  [superglobals](docs/internals/superglobals.md) ·
+  [SAPI lifecycle](docs/internals/sapi-lifecycle.md) ·
+  [protocol](docs/internals/protocol.md)
 
 ## Licence
 

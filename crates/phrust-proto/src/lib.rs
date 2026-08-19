@@ -44,6 +44,8 @@ pub struct PhpRequest {
     pub headers: Vec<(String, String)>,
     /// Request body, empty when there is none.
     pub body: Vec<u8>,
+    /// Peer address, surfaced to PHP as `REMOTE_ADDR`.
+    pub remote_addr: String,
 }
 
 /// A message in either direction.
