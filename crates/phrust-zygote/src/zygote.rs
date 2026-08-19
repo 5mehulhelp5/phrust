@@ -100,6 +100,9 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
         "zygote ready"
     );
 
+    let mut forks: u64 = 0;
+    let mut fork_nanos: u128 = 0;
+
     loop {
         let mut status: libc::c_int = 0;
         // SAFETY: `wait` writes only into `status`.
@@ -108,7 +111,23 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
             return Err(ZygoteError::Fork(std::io::Error::last_os_error()));
         }
         tracing::debug!(pid, status, "child exited; forking a replacement");
+        // Fork cost is the throughput ceiling when a child serves one request:
+        // the zygote forks serially, so requests/second cannot exceed
+        // 1 / fork_time. Reported so that ceiling is visible rather than
+        // inferred. See docs/benchmarks.md.
+        let started = std::time::Instant::now();
         spawn_child(&listener, &config)?;
+        fork_nanos += started.elapsed().as_nanos();
+        forks += 1;
+        if forks % 200 == 0 {
+            let mean_us = fork_nanos as f64 / forks as f64 / 1000.0;
+            tracing::info!(
+                forks,
+                mean_fork_us = format!("{mean_us:.0}"),
+                ceiling_per_sec = format!("{:.0}", 1_000_000.0 / mean_us),
+                "fork cost"
+            );
+        }
     }
 }
 

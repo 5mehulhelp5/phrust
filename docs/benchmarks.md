@@ -29,6 +29,45 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — chasing the Magento gap, and three wrong answers
+
+Recorded because the wrong turns are the useful part. Each hypothesis was
+plausible, each was tested, and the first three were wrong.
+
+**Hypothesis 1: opcache is not working under phrust.** A probe reported
+`cached_scripts=0, hits=0, misses=7`. Wrong — the probe file had just been
+written, and opcache refuses to cache anything modified within
+`opcache.file_update_protection` (2 s). Re-measured: Magento under phrust has
+2,516 cached scripts and 3,382 hits. Opcache works.
+
+**Hypothesis 2: php-fpm reuses database connections and phrust cannot.** Wrong.
+Plain PDO opens a connection per request under fpm too. The fresh-child penalty
+is real but small: 0.95 ms against 0.20 ms.
+
+**Hypothesis 3: the fork rate is the throughput ceiling.** A synthetic
+benchmark — `fork()` with a malloc'd, fully-touched buffer — gave 226 forks/s at
+300 MB, next to a measured 242 req/s. The agreement was a coincidence. The
+zygote, instrumented to time its own forks, reports **487–504 µs, a ceiling near
+2,000 forks/s**, against 276 req/s achieved. Fork accounts for 0.5 ms of a
+3.6 ms request.
+
+The synthetic test was a bad model twice over. One contiguous anonymous buffer
+is the best case for huge pages, which is why `MADV_HUGEPAGE` cut its fork cost
+16× while `USE_ZEND_ALLOC_HUGE_PAGES=1` moved real Magento throughput by 4%
+(276 → 287 req/s). The zygote's 101 MB is only 21 MB private-dirty; the rest is
+shared opcache memory and file-backed mappings that fork already handles
+cheaply.
+
+**What is left.** Per request: phrust 3.62 ms, php-fpm 2.07 ms, of which fork is
+0.50 ms. About 1 ms is unaccounted for, and the most likely candidate is the
+other half of copy-on-write: every inherited page the request *writes* costs a
+fault and a copy. That cost is inherent to fork-per-request, it grows with how
+much of the warm heap a request touches, and huge pages make it **worse** — a
+2 MB copy per fault instead of 4 KB. Which would explain the 4%.
+
+Not yet confirmed. It is the next thing to measure, with page-fault counters
+rather than another proxy.
+
 ## 2026-08-19 — where phrust's overhead actually is
 
 Run to check the Magento comparison was fair. It was, and it was measuring
