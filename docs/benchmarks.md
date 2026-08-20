@@ -643,3 +643,35 @@ One reading is left unexplained: a single run of the master relay alone reached
 35,000 req/s, which nothing since has reproduced. It is recorded here rather than
 dropped, because a number that cannot be reproduced is a reason to distrust the
 harness, not to quote the number.
+
+
+## Magento 2.4, sample data, production mode, no full page cache
+
+The workload phrust exists for, with the cache that would hide it turned off.
+Magento 2.4-develop with the sample catalogue (2,046 products), `deploy:mode:set
+production`, and `cache:disable full_page` so every request renders the page
+rather than returning a cached copy.
+
+Neither server has a worker recipe for Magento — see
+[worker mode](worker-mode.md#magento-why-there-is-no-recipe) — so this compares
+the modes Magento can actually use: phrust's `request-cycle` against FrankenPHP's
+classic mode. Four workers each, `oha -c 8`, rotated order.
+
+| round | phrust request-cycle | FrankenPHP classic |
+|---|---|---|
+| 1 | 118.8 | 101.3 |
+| 2 | **134.1** | 97.6 |
+| 3 | 130.6 | 96.1 |
+| 4 | 128.2 | 100.2 |
+
+**phrust is about 30% faster**, and it is ahead in every round.
+
+Both servers were checked to be doing the same work before the numbers were
+believed: each returns a byte-identical 108,073-byte homepage, and phrust still
+returns the whole page under load rather than a short error one.
+
+Worth putting beside the Symfony result, where FrankenPHP is 1.37x ahead in
+worker mode. Different workloads reward different things: at ~130 req/s a Magento
+page spends its time inside PHP, so the per-request server overhead that decides
+the Symfony benchmark is lost in the noise, and what is left favours phrust's
+model. The server only matters when the server is the bottleneck.

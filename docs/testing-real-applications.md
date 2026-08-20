@@ -193,9 +193,26 @@ body and looked exactly like a worker bug. Run both modes on the same port.
 
 ## Magento
 
-Magento 2.4 with MariaDB and OpenSearch from `docker-compose.yml`. Installing it
-is Magento's own procedure and is not repeated here; the tests need
+Magento 2.4 with MariaDB and OpenSearch from `docker-compose.yml`. The tests need
 `apps/magento/app/etc/env.php` to exist and the database to be reachable.
+
+For a git checkout of magento2 there are no `repo.magento.com` credentials, so
+the sample data comes from its own repository rather than `sampledata:deploy`:
+
+```bash
+git clone --depth 1 -b 2.4-develop \
+  https://github.com/magento/magento2-sample-data.git apps/magento2-sample-data
+cd apps/magento2-sample-data
+php -f dev/tools/build-sample-data.php -- --ce-source="/work/apps/magento"
+cd ../magento
+php -d memory_limit=-1 bin/magento setup:upgrade
+php -d memory_limit=-1 bin/magento indexer:reindex
+php -d memory_limit=-1 bin/magento deploy:mode:set production
+php bin/magento cache:disable full_page      # so benchmarks render, not replay
+```
+
+That yields 2,046 products on the Luma theme. `bench/magento.sh` benchmarks it
+against FrankenPHP.
 
 ```bash
 docker compose run --rm dev cargo test -p phrust --test magento -- --test-threads=1
