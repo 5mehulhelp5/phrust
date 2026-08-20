@@ -570,3 +570,52 @@ whose numbers stop responding to the variable being changed is measuring the
 instrument.
 
 `bench/four-way.sh` now uses `oha` and warns loudly if it has to fall back.
+
+
+## Direct mode: children accept their own connections
+
+`pool.direct = true` under worker mode has every child bind the listening
+address with `SO_REUSEPORT`. The kernel hands each connection to one of them, so
+a child pulls its own work instead of waiting for the master to push it, and a
+request never crosses a process boundary.
+
+Symfony `/whoami`, four workers, each server measured **alone** and warmed until
+its throughput stopped climbing:
+
+| | req/s |
+|---|---|
+| phrust worker, master relay | 16,200 |
+| phrust worker, **direct** | **30,000** |
+| FrankenPHP worker | 47,000 |
+
+Direct mode is worth about **1.85×**, and the profile shows why. Under the
+master relay:
+
+```
+master     62%   children 53% each
+```
+
+Under direct mode:
+
+```
+master    0.1%   children 72% each
+```
+
+The master goes idle and the children get the CPU it was using. The work did not
+vanish — a child now parses its own HTTP — but the copying, framing and
+`connect()` per request did.
+
+FrankenPHP remains about 1.57× ahead of direct mode. What is left is not a
+process boundary any more; the likely remainder is a hand-written HTTP/1.1 parser
+against Caddy's, `auto_globals_jit=0`, and `SO_REUSEPORT` balancing *connections*
+rather than requests — a keep-alive client that lands unevenly leaves one child
+busier than another, where FrankenPHP's threads all pull from one queue.
+
+### A caution about this measurement
+
+An earlier run had all three servers running at once and measured them in turn.
+It reported the master relay at 34,000 and direct at 36,000 — a 6% difference
+rather than 85%. Running the servers alone reverses that. Two candidate
+explanations, neither yet proven: contention between the idle servers, or the
+master relay degrading under sustained load, which its `connect()`-per-request
+would explain. Until that is settled, benchmark one server at a time.

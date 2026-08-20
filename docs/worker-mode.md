@@ -178,6 +178,28 @@ is what "the application stays booted" means.
 If you cannot meet it, use `request-cycle` — the default — which behaves exactly
 like php-fpm and asks nothing of your code.
 
+## Direct mode
+
+```toml
+[pool]
+mode   = "worker"
+direct = true
+```
+
+Every child binds the listening address itself with `SO_REUSEPORT`, and the
+master drops out of the request path — it stays running only to keep children
+alive. Worth about 1.85× on Symfony; see [benchmarks](benchmarks.md).
+
+It applies to worker mode only, because only there does the application do its
+own routing. Under the other models the master has to decide which script runs,
+so it has to see the request. Setting it anyway logs a warning and changes
+nothing.
+
+A child in direct mode does everything the master used to: it applies the same
+document-root rules, serves static files without waking PHP, and refuses the same
+paths. That is why the resolution logic lives in its own crate — the security
+boundary must not depend on which process answered.
+
 ## Choosing a model
 
 | | app rebuilt per request | needs from the application |

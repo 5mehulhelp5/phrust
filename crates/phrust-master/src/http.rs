@@ -15,7 +15,7 @@ use phrust_proto::PhpRequest;
 use tokio::net::TcpListener;
 
 use crate::pool::Pool;
-use crate::resolve::{Resolution, Routing, resolve};
+use phrust_routing::{Resolution, Routing, resolve};
 
 /// What the server serves.
 #[derive(Debug, Clone)]
@@ -87,7 +87,7 @@ async fn handle(
                 return Ok(match tokio::fs::read(&path).await {
                     Ok(bytes) => Response::builder()
                         .status(StatusCode::OK)
-                        .header("content-type", crate::statics::content_type(&path))
+                        .header("content-type", phrust_routing::content_type(&path))
                         .body(Full::new(Bytes::from(bytes)))
                         .expect("response is well formed"),
                     Err(error) => {

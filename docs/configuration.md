@@ -91,6 +91,16 @@ resolve.
 
 ## `[pool]`
 
+### `direct`
+
+Boolean, default off, worker mode only. Each child binds the listening address
+with `SO_REUSEPORT` and serves its own connections; the master stays alive to
+supervise but handles no requests. About 1.85× on Symfony.
+
+The trade is that `SO_REUSEPORT` balances connections rather than requests: a
+long-lived keep-alive connection stays with the child that accepted it, so an
+uneven spread of connections is an uneven spread of load.
+
 ### `mode`
 
 How a request is isolated from the next one — really, *what gets torn down*

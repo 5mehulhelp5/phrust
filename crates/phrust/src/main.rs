@@ -71,6 +71,10 @@ enum Command {
         /// Requests a child serves before exiting. 0 means unlimited.
         #[arg(long)]
         requests_per_child: Option<u32>,
+        /// Let each child accept connections itself, with SO_REUSEPORT.
+        /// Worker mode only.
+        #[arg(long)]
+        direct: Option<bool>,
         /// Isolation model: "worker" (the application boots once and loops),
         /// "request-cycle" (php-fpm's model, the default), or
         /// "fork-per-request" (a child forked from a warm zygote).
@@ -101,6 +105,18 @@ enum Command {
         /// Isolation model: "worker", "request-cycle" or "fork-per-request".
         #[arg(long, default_value = "request-cycle")]
         isolation: String,
+        /// Address each child binds itself, with SO_REUSEPORT.
+        #[arg(long)]
+        direct_listen: Option<SocketAddr>,
+        /// Front controller inside the document root.
+        #[arg(long, default_value = "index.php")]
+        index: String,
+        /// Probe the document root for the requested path.
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+        discover: bool,
+        /// Serve static files found in the document root.
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+        static_files: bool,
         /// Number of children.
         #[arg(long)]
         children: usize,
@@ -140,6 +156,10 @@ fn main() {
             worker,
             ini,
             isolation,
+            direct_listen,
+            index,
+            discover,
+            static_files,
             children,
             requests_per_child,
         } => {
@@ -158,6 +178,12 @@ fn main() {
                 handler_script: handler,
                 docroot,
                 socket_path: socket,
+                direct_listen,
+                index,
+                routing: phrust_master::Routing {
+                    discover,
+                    static_files,
+                },
                 children,
                 requests_per_child,
             };
@@ -179,6 +205,7 @@ fn main() {
             children,
             requests_per_child,
             mode,
+            direct,
         } => {
             let mut settings = match &config {
                 Some(path) => match Config::load(path) {
@@ -224,6 +251,9 @@ fn main() {
             if requests_per_child.is_some() {
                 settings.pool.requests_per_child = requests_per_child;
             }
+            if let Some(direct) = direct {
+                settings.pool.direct = direct;
+            }
             if let Some(mode) = mode {
                 settings.pool.mode = match mode.parse::<Isolation>() {
                     Ok(isolation) => isolation,
@@ -252,6 +282,15 @@ fn serve(settings: Config) {
     let children = settings.pool.children;
     let requests_per_child = settings.pool.requests_per_child();
     let isolation = settings.pool.mode;
+    // Only worker mode can hand the socket to the children: any other model
+    // needs the master to decide which script runs, and PHP is not looping.
+    let direct = settings.pool.direct && isolation == Isolation::Worker;
+    if settings.pool.direct && !direct {
+        tracing::warn!(
+            mode = isolation.name(),
+            "pool.direct only applies to worker mode; the master will serve"
+        );
+    }
 
     // In document-root mode the child still needs a handler for the frames the
     // master sends with no script named; the front controller is the right one.
@@ -289,6 +328,16 @@ fn serve(settings: Config) {
 
     args.push("--isolation".into());
     args.push(isolation.name().into());
+    args.push("--index".into());
+    args.push(index.clone().into());
+    args.push("--discover".into());
+    args.push(settings.routing.discover.to_string().into());
+    args.push("--static-files".into());
+    args.push(settings.routing.static_files.to_string().into());
+    if direct {
+        args.push("--direct-listen".into());
+        args.push(listen.to_string().into());
+    }
     if let Some(worker) = &settings.php.worker {
         args.push("--worker".into());
         args.push(worker.clone().into());
@@ -331,6 +380,15 @@ fn serve(settings: Config) {
     // process, so the master's threads cannot reach it - but building the
     // runtime first would be a latent trap for anyone who later tries to move
     // the zygote in-process. See docs/internals/fork-model.md.
+    if direct {
+        // Nothing to serve here: the children hold the listening socket. The
+        // master stays alive only to keep them alive.
+        tracing::info!(%listen, children, "phrust listening (children serve directly)");
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

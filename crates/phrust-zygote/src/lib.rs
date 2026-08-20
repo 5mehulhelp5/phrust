@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 mod child;
+mod direct;
 mod fdcheck;
 mod isolation;
 mod process;

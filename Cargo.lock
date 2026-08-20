@@ -524,6 +524,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "phrust-proto",
+ "phrust-routing",
  "thiserror",
  "tokio",
  "tracing",
@@ -548,6 +549,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "phrust-routing"
+version = "0.1.0"
+
+[[package]]
 name = "phrust-sys"
 version = "0.1.0"
 dependencies = [
@@ -562,6 +567,7 @@ dependencies = [
  "libc",
  "phrust-php",
  "phrust-proto",
+ "phrust-routing",
  "thiserror",
  "tracing",
 ]

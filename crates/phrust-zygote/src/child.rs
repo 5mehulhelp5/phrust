@@ -13,9 +13,178 @@ use crate::zygote::ZygoteConfig;
 /// Serves requests until the child's limit is reached. Returns a process exit code.
 pub(crate) fn serve(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
     if config.isolation.needs_worker_script() {
+        // With its own socket the child never speaks to the master at all.
+        if let Some(addr) = config.direct_listen {
+            return serve_worker_direct(addr, config);
+        }
         return serve_worker(listener, config);
     }
     serve_per_request(listener, config)
+}
+
+/// Serves worker mode from the child's own listening socket.
+///
+/// Same contract as [`serve_worker`] — the application boots once and drives
+/// the loop — but the requests arrive over TCP the child accepted itself rather
+/// than over a Unix socket the master connected. Static files and refusals are
+/// answered here without waking PHP, exactly as the master would have.
+fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32 {
+    let Some(script) = config.worker_script.clone() else {
+        eprintln!("phrust: worker mode needs a worker script");
+        return 1;
+    };
+    let Some(script) = script.to_str().map(str::to_owned) else {
+        eprintln!("phrust: worker script path is not valid UTF-8");
+        return 1;
+    };
+
+    let listener = match crate::direct::bind_reuseport(addr) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("phrust child: cannot bind {addr}: {error}");
+            return 1;
+        }
+    };
+
+    // The connection outlives a single request (keep-alive), and the worker
+    // script outlives every connection.
+    type Held = Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream)>;
+    let held: Rc<RefCell<Held>> = Rc::new(RefCell::new(None));
+    let alive = Rc::new(Cell::new(true));
+    let served = Rc::new(Cell::new(0u32));
+    let limit = config.requests_per_child;
+
+    let docroot = config.docroot.clone();
+    let index = config.index.clone();
+    let routing = config.routing;
+    let handler = config.handler_script.clone();
+
+    let incoming = Rc::clone(&held);
+    let counter = Rc::clone(&served);
+    let keep = Rc::clone(&alive);
+    let outgoing = Rc::clone(&held);
+    let keep_out = Rc::clone(&alive);
+
+    let result = phrust_php::run_worker(
+        &script,
+        move || {
+            loop {
+                if limit != 0 && counter.get() >= limit {
+                    return None;
+                }
+
+                if incoming.borrow().is_none() {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let Ok(writer) = stream.try_clone() else { continue };
+                            // Small responses are the common case and Nagle
+                            // would delay every one of them by 40ms.
+                            let _ = stream.set_nodelay(true);
+                            *incoming.borrow_mut() =
+                                Some((std::io::BufReader::new(stream), writer));
+                        }
+                        Err(error) => {
+                            eprintln!("phrust child: accept failed: {error}");
+                            return None;
+                        }
+                    }
+                }
+
+                let request = {
+                    let mut borrowed = incoming.borrow_mut();
+                    let (reader, _) = borrowed.as_mut().expect("just accepted");
+                    crate::direct::read_request(reader)
+                };
+
+                let Some(request) = request else {
+                    *incoming.borrow_mut() = None;
+                    continue;
+                };
+                keep.set(request.keep_alive);
+
+                // Static files and refusals never reach PHP.
+                let resolved = {
+                    let mut borrowed = incoming.borrow_mut();
+                    let (_, writer) = borrowed.as_mut().expect("connection is held");
+                    crate::direct::serve_without_php(
+                        writer,
+                        docroot.as_deref(),
+                        &index,
+                        routing,
+                        &request,
+                    )
+                };
+
+                let (script_path, script_name, path_info) = match resolved {
+                    Some(phrust_routing::Resolution::Script {
+                        path,
+                        script_name,
+                        path_info,
+                    }) => (path, script_name, path_info),
+                    // Answered without PHP; if the client is done, drop it.
+                    _ => {
+                        if !request.keep_alive {
+                            *incoming.borrow_mut() = None;
+                        }
+                        if docroot.is_none() {
+                            // Single-handler mode: run the fixed handler.
+                            counter.set(counter.get() + 1);
+                            let info = phrust_php::HttpRequest {
+                                method: request.method,
+                                uri: request.path,
+                                query: request.query,
+                                headers: request.headers,
+                                body: request.body,
+                                remote_addr: String::new(),
+                                script_name: String::new(),
+                                path_info: String::new(),
+                            };
+                            return phrust_php::request_info(&info, &handler).ok();
+                        }
+                        continue;
+                    }
+                };
+
+                counter.set(counter.get() + 1);
+                let info = phrust_php::HttpRequest {
+                    method: request.method,
+                    uri: request.path,
+                    query: request.query,
+                    headers: request.headers,
+                    body: request.body,
+                    remote_addr: String::new(),
+                    script_name,
+                    path_info,
+                };
+                return phrust_php::request_info(&info, &script_path).ok();
+            }
+        },
+        move |parts| {
+            let mut borrowed = outgoing.borrow_mut();
+            let Some((_, writer)) = borrowed.as_mut() else {
+                return;
+            };
+            let keep_alive = keep_out.get();
+            if crate::direct::write_response(
+                writer,
+                parts.status,
+                &parts.headers,
+                &parts.body,
+                keep_alive,
+            )
+            .is_err()
+                || !keep_alive
+            {
+                *borrowed = None;
+            }
+        },
+    );
+
+    if let Err(error) = result {
+        eprintln!("phrust child: worker script failed: {error}");
+        return 1;
+    }
+    0
 }
 
 /// Serves with the application in charge: it boots once and loops.

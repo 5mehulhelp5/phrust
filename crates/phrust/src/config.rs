@@ -94,6 +94,14 @@ pub struct Pool {
     /// How a request is isolated from the next one.
     #[serde(default, deserialize_with = "deserialize_isolation")]
     pub mode: Isolation,
+    /// Let each child accept connections itself, with `SO_REUSEPORT`.
+    ///
+    /// Only meaningful under `worker`, where the application does its own
+    /// routing and the master has nothing left to decide. It takes the master
+    /// out of the request path entirely: profiled under load the relaying cost
+    /// more than two cores while the children idled a quarter of the time.
+    #[serde(default)]
+    pub direct: bool,
 }
 
 fn deserialize_isolation<'de, D>(deserializer: D) -> Result<Isolation, D::Error>
@@ -156,6 +164,7 @@ impl Default for Pool {
             children: default_children(),
             requests_per_child: None,
             mode: Isolation::default(),
+            direct: false,
         }
     }
 }

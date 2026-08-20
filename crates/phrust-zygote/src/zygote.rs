@@ -29,6 +29,16 @@ pub struct ZygoteConfig {
     pub docroot: Option<PathBuf>,
     /// Unix socket children accept connections on.
     pub socket_path: PathBuf,
+    /// Address each child binds itself, with `SO_REUSEPORT`.
+    ///
+    /// When set, the master is not in the request path at all: the kernel hands
+    /// each connection to a child directly. Only meaningful under
+    /// [`Isolation::Worker`], where the application does its own routing.
+    pub direct_listen: Option<std::net::SocketAddr>,
+    /// Front controller filename, for a child resolving its own requests.
+    pub index: String,
+    /// How a self-serving child turns paths into scripts.
+    pub routing: phrust_routing::Routing,
     /// Number of children kept alive.
     pub children: usize,
     /// Requests a child serves before exiting. `0` means never recycle.

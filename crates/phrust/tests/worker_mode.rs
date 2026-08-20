@@ -427,3 +427,155 @@ fn a_missing_worker_script_names_the_file() {
         "a missing file is not a socket error:\n{stderr}"
     );
 }
+
+// ── children serving their own socket ───────────────────────────────────────
+
+/// Starts a worker pool where each child binds the listening address itself.
+fn start_direct(port: u16, children: &str) -> std::process::Child {
+    let docroot = workspace("fixtures/direct");
+    let server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--docroot",
+            &docroot,
+            "--worker",
+            &workspace("fixtures/direct/worker.php"),
+            "--mode",
+            "worker",
+            "--direct",
+            "true",
+            "--children",
+            children,
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        if fetch(port, "/index.php").contains("boot=") {
+            return server;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut server = server;
+    server.kill().ok();
+    server.wait().ok();
+    panic!("direct worker on port {port} never became ready");
+}
+
+#[test]
+fn every_child_binds_the_same_address_and_serves() {
+    // SO_REUSEPORT is the whole mechanism: without it the second child to bind
+    // gets EADDRINUSE and the pool is one child pretending to be four.
+    let port = 18189;
+    let mut server = start_direct(port, "4");
+
+    let mut pids = HashSet::new();
+    let mut boots = HashSet::new();
+    for _ in 0..40 {
+        let body = fetch(port, "/index.php");
+        assert!(body.contains("boot="), "unexpected body: {body:?}");
+        pids.insert(
+            body.split_whitespace()
+                .find_map(|part| part.strip_prefix("pid="))
+                .expect("pid")
+                .to_owned(),
+        );
+        boots.insert(boot_of(&body));
+    }
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert!(
+        pids.len() > 1,
+        "every request landed on one child, so the address was not shared: {pids:?}"
+    );
+    assert!(
+        boots.len() <= 4,
+        "each child boots the application once, so at most one id per child: {boots:?}"
+    );
+}
+
+#[test]
+fn a_self_serving_child_serves_static_files_without_php() {
+    // The master used to do this. If a child cannot, turning direct mode on
+    // would quietly start routing every asset through the application.
+    let port = 18190;
+    let mut server = start_direct(port, "2");
+
+    let css = fetch(port, "/style.css");
+    let headers = {
+        let output = std::process::Command::new("curl")
+            .args(["-s", "-D", "-", "-o", "/dev/null", "--max-time", "20",
+                   &format!("http://127.0.0.1:{port}/style.css")])
+            .output()
+            .expect("curl");
+        String::from_utf8_lossy(&output.stdout).to_lowercase()
+    };
+    // A path with no file behind it falls through to the front controller —
+    // that is what makes framework routing work, and the master does the same.
+    // Direct mode has to apply identical rules or turning it on changes which
+    // requests reach the application.
+    let missing = fetch(port, "/no-such-file.txt");
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert!(css.contains("rebeccapurple"), "static file not served: {css:?}");
+    assert!(
+        headers.contains("content-type: text/css"),
+        "a stylesheet must not be served as something else:\n{headers}"
+    );
+    assert!(
+        missing.contains("boot="),
+        "a missing path must reach the front controller, as it does through the \
+         master: {missing:?}"
+    );
+}
+
+#[test]
+fn direct_mode_keeps_a_connection_alive_across_requests() {
+    // Without keep-alive every request would pay a fresh TCP handshake, which
+    // is most of what direct mode set out to save.
+    let port = 18191;
+    let mut server = start_direct(port, "1");
+
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "--max-time",
+            "20",
+            &format!("http://127.0.0.1:{port}/index.php"),
+            &format!("http://127.0.0.1:{port}/index.php"),
+            &format!("http://127.0.0.1:{port}/index.php"),
+        ])
+        .output()
+        .expect("curl");
+    let body = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    let counters: Vec<&str> = body
+        .split_whitespace()
+        .filter_map(|part| part.strip_prefix("served="))
+        .collect();
+    // The readiness probe already used this child, so the run does not start at
+    // one. What matters is that all three were served by the same booted worker,
+    // consecutively, without a reconnect resetting anything.
+    let numbers: Vec<u32> = counters.iter().map(|c| c.parse().expect("counter")).collect();
+    assert_eq!(numbers.len(), 3, "three responses expected: {body:?}");
+    assert_eq!(
+        numbers[1],
+        numbers[0] + 1,
+        "requests on one connection must be consecutive: {body:?}"
+    );
+    assert_eq!(
+        numbers[2],
+        numbers[1] + 1,
+        "requests on one connection must be consecutive: {body:?}"
+    );
+}

@@ -1,13 +1,12 @@
-//! HTTP/1 termination, document-root resolution, and dispatch to children.
+//! HTTP/1 termination and dispatch to children.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod http;
 mod pool;
-mod resolve;
-mod statics;
 
 pub use http::{MasterError, Site, serve};
 pub use pool::{PhpResponse, Pool, PoolError};
-pub use resolve::{Resolution, Routing, resolve};
-pub use statics::content_type;
+// Resolution lives in phrust-routing because a child serving its own socket
+// applies exactly the same rules; re-exported so callers keep one import path.
+pub use phrust_routing::{Resolution, Routing, content_type, resolve};
