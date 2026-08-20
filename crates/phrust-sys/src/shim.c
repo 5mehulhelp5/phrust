@@ -8,6 +8,7 @@
 #include <main/php_output.h>
 #include <Zend/zend_API.h>
 #include <Zend/zend_stream.h>
+#include <Zend/zend_exceptions.h>
 #include <ext/session/php_session.h>
 
 #include <string.h>
@@ -56,13 +57,49 @@ PHP_FUNCTION(phrust_handle_request)
     fci.param_count = 0;
     fci.params = NULL;
 
-    /* A handler that fatals or calls exit() must not unwind through Rust. */
+    /* exit() is ordinary PHP, not an error: wp_redirect(), wp_die() and
+     * Symfony's Runtime all end a perfectly good response with it. In worker
+     * mode it must end the *request*, not the worker.
+     *
+     * Catching the bailout is not enough on its own. zend_bailout() longjmps
+     * out of the handler's VM frames without unwinding them, so EG's execute
+     * state still points into the abandoned call when control lands back here.
+     * Returning into the worker's `while` loop from that state took the child
+     * down with it — every request booted a fresh application and worker mode
+     * quietly degraded into fork-per-request.
+     *
+     * Snapshotting the VM stack and restoring it in the catch is what lets the
+     * loop keep running. */
     zend_first_try {
         if (zend_call_function(&fci, &fcc) == SUCCESS) {
             zval_ptr_dtor(&retval);
         }
+
+        /* PHP 8 does not bail out on exit(); it throws an "unwind exit"
+         * sentinel that propagates like an exception. zend_call_function
+         * therefore returns normally with EG(exception) still set, and the VM
+         * carries on unwinding the moment control returns — taking the worker's
+         * own `while` loop with it. The response had already been sent, so the
+         * symptom was not an error but a silent one: every request booted a
+         * fresh application, and worker mode degraded into fork-per-request
+         * while still looking like it worked.
+         *
+         * Clearing the sentinel is what makes exit() mean "this request is
+         * finished". It is ordinary PHP — wp_redirect(), wp_die() and Symfony's
+         * Runtime all end a perfectly good response with it. */
+        if (EG(exception)
+            && (zend_is_unwind_exit(EG(exception)) || zend_is_graceful_exit(EG(exception)))) {
+            OBJ_RELEASE(EG(exception));
+            EG(exception) = NULL;
+        } else if (EG(exception)) {
+            /* A genuinely uncaught exception. Report it the way PHP would --
+             * this bails out, and the catch below contains it -- so the client
+             * gets the error and the worker survives to serve the next request. */
+            zend_exception_error(EG(exception), E_ERROR);
+        }
     } zend_catch {
-        /* The response, whatever there is of it, is still sent below. */
+        /* A fatal. The response, whatever there is of it, is still sent below,
+         * and the loop continues: one bad request must not retire the worker. */
     } zend_end_try();
 
     phrust_rs_worker_finish();

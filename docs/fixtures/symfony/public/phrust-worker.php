@@ -45,7 +45,9 @@ $resetter = $kernel->getContainer()->get('services_resetter');
 $bootId = bin2hex(random_bytes(6));
 $served = 0;
 
-while (phrust_handle_request(static function () use ($kernel, $resetter, $environment, $bootId, &$served): void {
+// One closure, built once: rebuilding it per request would allocate
+// needlessly and reset any static state inside it.
+$handler = static function () use ($kernel, $resetter, $environment, $bootId, &$served): void {
     foreach ($environment as $name => $value) {
         $_ENV[$name] = $value;
         $_SERVER[$name] ??= $value;
@@ -66,5 +68,7 @@ while (phrust_handle_request(static function () use ($kernel, $resetter, $enviro
     // this order.
     $kernel->terminate($request, $response);
     $resetter->reset();
-})) {
+};
+
+while (phrust_handle_request($handler)) {
 }

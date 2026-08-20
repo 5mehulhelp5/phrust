@@ -6,16 +6,18 @@
  * Everything above the loop runs once; everything inside runs per request. That
  * is the whole difference from public/index.php.
  *
- * STATUS: untested against a real installation. The container resets below are
- * the ones Laravel Octane performs for the same reason, but Octane also patches
- * framework internals that this script cannot. Verify your own application's
- * behaviour — particularly anything holding the request, the authenticated user,
- * or a database connection in a singleton — before trusting it.
+ * STATUS: covered by laravel_worker.rs, which runs a real Laravel install this
+ * way and checks that two users' sessions stay separate across interleaved
+ * requests. Those tests were themselves verified by injecting a cross-request
+ * leak and confirming they fail.
+ *
+ * What they do not cover is your application. Anything holding the request, the
+ * authenticated user, or a database handle in a singleton of your own is state
+ * that now outlives the request — check it.
  */
 
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Facade;
 
 define('LARAVEL_START', microtime(true));
 
@@ -28,15 +30,17 @@ $kernel = $app->make(Kernel::class);
 $bootId = bin2hex(random_bytes(6));
 $served = 0;
 
-while (phrust_handle_request(static function () use ($app, $kernel, $bootId, &$served): void {
+// One closure, built once: rebuilding it per request would allocate
+// needlessly and reset any static state inside it.
+$handler = static function () use ($kernel, $bootId, &$served): void {
     $request = Request::capture();
 
-    // The container caches the *first* request it resolved, along with anything
-    // built from it. Left alone, request two is served the request-one instance
-    // — which is how one user ends up holding another's session.
-    $app->forgetInstance('request');
-    Facade::clearResolvedInstance('request');
-    $app->instance('request', $request);
+    // Note what is NOT here. Laravel's own kernel rebinds the request and
+    // clears the resolved facade on every handle() — Foundation/Http/Kernel.php
+    // does `$this->app->instance('request', $request)` and
+    // `Facade::clearResolvedInstance('request')` itself. An earlier version of
+    // this script repeated both; removing them changed nothing, verified by
+    // injecting a real cross-request leak and watching the tests catch it.
 
     $response = $kernel->handle($request);
 
@@ -45,5 +49,7 @@ while (phrust_handle_request(static function () use ($app, $kernel, $bootId, &$s
 
     $response->send();
     $kernel->terminate($request, $response);
-})) {
+};
+
+while (phrust_handle_request($handler)) {
 }

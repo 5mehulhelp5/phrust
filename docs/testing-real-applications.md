@@ -111,3 +111,81 @@ adapter work, and it is not done.
 Not yet attempted. It needs a database, and its admin is a set of separate entry
 points rather than one front controller — which is why document-root resolution
 had to come first. The pieces are in place; the work is not done.
+
+
+## Laravel
+
+### Setup
+
+```bash
+docker compose run --rm dev bash -c '
+  cd apps && composer create-project laravel/laravel laravel --no-interaction
+  cd laravel && cp -n .env.example .env && php artisan key:generate'
+```
+
+The worker script and the fixture routes are installed by the test itself, from
+`docs/fixtures/laravel/`.
+
+```bash
+docker compose run --rm dev cargo test -p phrust --test laravel_worker -- --test-threads=1
+```
+
+### What is verified
+
+| Property | How |
+|---|---|
+| The container is built once | One child, twelve requests, one boot id. |
+| Session isolation through a shared container | Two users, 25 interleaved requests each. Laravel's container caches the first request it resolved; if the worker got this wrong, user two is served user one's session — silently, with a 200. |
+| Logout is not stranded | An invalidated session must not survive in the shared container. |
+
+### These tests were checked for teeth
+
+Passing tests prove nothing until you know they can fail. Two mutations were
+injected:
+
+1. **Removing the container resets from the worker script** — tests still
+   passed. The resets were redundant: Laravel's own
+   `Foundation/Http/Kernel.php` rebinds the request and clears the resolved
+   facade on every `handle()`. The script no longer duplicates the framework.
+
+2. **Pinning every request to the first one captured** — a genuine cross-request
+   leak. Two of the three tests failed immediately, and passed again once
+   restored.
+
+The first attempt at mutation 2 was a false negative worth recording: the
+`static` was placed inside a closure written *inside* the `while` condition, so
+PHP built a fresh closure each  iteration and the static reset every time. The
+recipes now build the handler once, above the loop.
+
+
+## WordPress
+
+WordPress is installed for the same reason the others are: to find out what
+happens, rather than to assume.
+
+```bash
+docker compose run --rm dev bash -c '
+  curl -sSL https://wordpress.org/latest.tar.gz | tar xz -C apps
+  curl -sSL -o apps/wp-cli.phar https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+  cd apps/wordpress && php ../wp-cli.phar config create --dbname=wordpress \
+    --dbuser=magento --dbpass=magento --dbhost=db --force --allow-root
+  php ../wp-cli.phar core install --url=http://127.0.0.1:8085 --title="phrust WordPress" \
+    --admin_user=admin --admin_password=admin-secret --admin_email=admin@example.com \
+    --skip-email --allow-root'
+```
+
+**Under `request-cycle` it works completely**: the homepage and single posts come
+back byte-for-byte stable across repeated requests, with no changes to
+WordPress and nothing asked of it.
+
+**Under worker mode it does not**, and the failure is a quiet one — see
+[why there is no recipe](worker-mode.md#wordpress-why-there-is-no-recipe). The
+measurement that established it is worth repeating if the recipe is ever
+revisited: request the same two URLs five times alternating, in each mode, and
+compare response sizes. Correct output is stable; the worker's degrades after
+the first request per child.
+
+One measurement trap to avoid, which cost an hour here: WordPress
+canonical-redirects any request whose host and port do not match its configured
+`siteurl`. Serving the two modes on different ports produced a 301 with an empty
+body and looked exactly like a worker bug. Run both modes on the same port.

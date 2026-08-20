@@ -31,6 +31,7 @@ pub enum WorkerSupport {
     /// A worker script ships with phrust and is covered by tests.
     Proven,
     /// A worker script ships, but nothing here proves it on a real install.
+    #[allow(dead_code)]
     Untested,
     /// No recipe. request-cycle is the answer.
     None,
@@ -71,9 +72,10 @@ impl Application {
 
     pub fn worker_support(self) -> WorkerSupport {
         match self {
-            Self::Symfony => WorkerSupport::Proven,
-            Self::Laravel | Self::WordPress => WorkerSupport::Untested,
-            Self::Magento | Self::Plain => WorkerSupport::None,
+            Self::Symfony | Self::Laravel => WorkerSupport::Proven,
+            // WordPress is here on evidence, not for lack of trying: see
+            // worker_recipe() and docs/worker-mode.md.
+            Self::WordPress | Self::Magento | Self::Plain => WorkerSupport::None,
         }
     }
 }
@@ -114,11 +116,13 @@ pub fn worker_recipe(app: Application) -> Option<(&'static str, &'static str)> {
             "public/phrust-worker.php",
             include_str!("../../../docs/fixtures/laravel/public/phrust-worker.php"),
         )),
-        Application::WordPress => Some((
-            "phrust-worker.php",
-            include_str!("../../../docs/fixtures/wordpress/phrust-worker.php"),
-        )),
-        Application::Magento | Application::Plain => None,
+        // No WordPress recipe, deliberately. Worker mode was built for it and
+        // measured against request-cycle: the pages come back HTTP 200 with the
+        // right <title> and silently missing their stylesheets, because
+        // WordPress records which assets it has printed on globals that now
+        // outlive the request. Shipping a script that serves subtly broken pages
+        // is worse than shipping none. See docs/worker-mode.md.
+        Application::WordPress | Application::Magento | Application::Plain => None,
     }
 }
 
@@ -176,6 +180,14 @@ pub fn render_config(app: Application, root: &Path) -> String {
              # mode = \"worker\"\n",
             app.name()
         )),
+        WorkerSupport::None if app == Application::WordPress => out.push_str(
+            "# phrust ships no WordPress worker script, deliberately. Worker mode was\n\
+             # built for it and measured: pages come back HTTP 200 with the right title\n\
+             # and silently missing their stylesheets, because WordPress records which\n\
+             # assets it has printed on globals that now outlive the request. For most\n\
+             # WordPress sites the database is the bottleneck anyway, not the bootstrap.\n\
+             # See docs/worker-mode.md.\n",
+        ),
         WorkerSupport::None => out.push_str(&format!(
             "# There is no proven worker recipe for {}. Worker mode needs a script\n\
              # that boots the application once and loops on phrust_handle_request();\n\
@@ -366,7 +378,7 @@ mod tests {
     fn every_framework_with_a_recipe_ships_a_real_script() {
         // A recipe that does not call phrust_handle_request() is not a worker
         // script, and an include_str! of the wrong file would still compile.
-        for app in [Application::Symfony, Application::Laravel, Application::WordPress] {
+        for app in [Application::Symfony, Application::Laravel] {
             let (path, source) = worker_recipe(app)
                 .unwrap_or_else(|| panic!("{} claims a recipe", app.name()));
             assert!(path.ends_with(".php"), "{}: {path}", app.name());
@@ -377,15 +389,20 @@ mod tests {
             );
         }
         assert!(worker_recipe(Application::Magento).is_none());
+        assert!(worker_recipe(Application::WordPress).is_none());
     }
 
     #[test]
     fn a_framework_without_a_proven_recipe_says_so_in_the_file() {
         let root = scratch("honesty");
-        let laravel = render_config(Application::Laravel, &root);
+        let wordpress = render_config(Application::WordPress, &root);
         assert!(
-            laravel.contains("nothing in phrust proves it"),
-            "an untested recipe must be labelled as such:\n{laravel}"
+            wordpress.contains("silently missing their stylesheets"),
+            "WordPress must say why there is no worker recipe:\n{wordpress}"
+        );
+        assert!(
+            worker_recipe(Application::WordPress).is_none(),
+            "a recipe that serves broken pages must not ship"
         );
         let magento = render_config(Application::Magento, &root);
         assert!(

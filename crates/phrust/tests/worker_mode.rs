@@ -273,3 +273,95 @@ fn worker_mode_without_a_worker_script_says_so() {
         "the error must say what is missing:\n{stderr}"
     );
 }
+
+// ── how a request ends ──────────────────────────────────────────────────────
+
+/// Starts a worker whose handler can be told how to end each request.
+fn start_exit_worker(port: u16) -> std::process::Child {
+    let script = workspace("fixtures/worker-exit/worker.php");
+    let server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &script,
+            "--worker",
+            &script,
+            "--mode",
+            "worker",
+            "--children",
+            "1",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let mut server = server;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        if fetch(port, "/?end=return").contains("boot=") {
+            return server;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Kill before panicking: a survivor holds the port and this binary's
+    // stdout, which hangs the whole test target rather than failing it.
+    server.kill().ok();
+    server.wait().ok();
+    panic!("worker on port {port} never became ready");
+}
+
+fn fetch(port: u16, path: &str) -> String {
+    let output = std::process::Command::new("curl")
+        .args(["-s", "--max-time", "20", &format!("http://127.0.0.1:{port}{path}")])
+        .output()
+        .expect("curl");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn boot_of(body: &str) -> String {
+    body.split_whitespace()
+        .find_map(|part| part.strip_prefix("boot="))
+        .unwrap_or_else(|| panic!("no boot id in: {body:?}"))
+        .to_owned()
+}
+
+#[test]
+fn exit_in_a_handler_ends_the_request_not_the_worker() {
+    // exit() is ordinary PHP, not an error: wp_redirect(), wp_die() and
+    // Symfony's Runtime all end a good response with it. PHP 8 implements it as
+    // an unwind-exit sentinel that propagates like an exception, so left
+    // uncleared it unwinds the worker's own loop — and because the response had
+    // already been sent, the only visible symptom was the application quietly
+    // booting again on every request.
+    let port = 18186;
+    let mut server = start_exit_worker(port);
+
+    let first = boot_of(&fetch(port, "/?end=return"));
+    let through_exit = boot_of(&fetch(port, "/?end=exit"));
+    let after = boot_of(&fetch(port, "/?end=return"));
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(through_exit, first, "exit() rebooted the application");
+    assert_eq!(after, first, "the worker did not survive exit()");
+}
+
+#[test]
+fn an_uncaught_exception_does_not_retire_the_worker() {
+    let port = 18187;
+    let mut server = start_exit_worker(port);
+
+    let first = boot_of(&fetch(port, "/?end=return"));
+    let _ = fetch(port, "/?end=throw");
+    let after = boot_of(&fetch(port, "/?end=return"));
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(
+        after, first,
+        "one failing request must not cost the application its boot"
+    );
+}

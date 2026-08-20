@@ -107,6 +107,57 @@ the win is the bootstrap you stop paying, and Symfony's is milliseconds, not the
 quarter-second the synthetic fixture spends. Measure your own before assuming
 either number.
 
+## exit() ends the request, not the worker
+
+`exit()` and `die()` are ordinary PHP, not error handling: `wp_redirect()` ends
+with one, so does `wp_die()`, and so does Symfony's Runtime at the end of every
+successful response. In worker mode they must finish the request and leave the
+application booted.
+
+This is worth knowing about because it is invisible when it goes wrong. PHP 8
+does not bail out on `exit()`; it throws an internal "unwind exit" sentinel that
+propagates like an exception. Left uncleared it unwinds the worker's own loop —
+but the response has already been sent by then, so the client sees a perfectly
+good page. The only symptom is that the application boots again on every
+request, and worker mode quietly degrades into something slower than
+request-cycle while still looking like it works.
+
+phrust clears the sentinel, and `worker_mode.rs` pins the behaviour: a handler
+that calls `exit()`, and one that throws, must both leave the boot id unchanged.
+An uncaught exception is reported to the client as PHP would report it, and the
+worker survives to serve the next request — one bad request must not cost the
+application its boot.
+
+## WordPress: why there is no recipe
+
+phrust ships no WordPress worker script. That is a measured conclusion, not an
+omission.
+
+WordPress runs perfectly under `request-cycle` — byte-identical pages, no
+changes, nothing asked of it. Under worker mode it returns HTTP 200 with the
+correct `<title>` and silently missing stylesheets:
+
+```
+request-cycle:  69255 71515 71515 69255 71515   ← stable
+worker:         69255 71515 71515 14238 33643   ← degrades per child
+```
+
+WordPress records which styles and scripts it has already printed on the
+`WP_Styles` and `WP_Scripts` singletons, which live in globals. On the second
+request in a process every asset is already "done", so the page comes back
+without its CSS. Dropping the registries per request does not fix it either:
+that discards what the theme and its blocks registered at boot, and the output
+settles at a consistently wrong ~38 kB instead of a progressively wrong one.
+
+Getting it right means re-running WordPress's whole registration phase per
+request — which is most of the bootstrap, and therefore most of what worker mode
+exists to avoid. For a typical WordPress site the database is the bottleneck
+anyway, not the bootstrap.
+
+A worker script that serves subtly broken pages is worse than no worker script,
+so there isn't one. `phrust init` says so in the generated `phrust.toml`, with
+the reason.
+
 ## What it asks of your application
 
 Everything the request touches survives it. That is the trade: phrust stops

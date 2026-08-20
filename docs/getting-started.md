@@ -40,14 +40,14 @@ is worth trusting:
 | | what phrust claims |
 |---|---|
 | **Symfony** | Proven. `symfony_worker.rs` runs a real Symfony install in worker mode and checks that session isolation and authorization still hold. Measured at about 3× request-cycle. |
-| **Laravel** | Recipe ships, untested. It performs the container resets Laravel Octane performs, but Octane also patches framework internals a plain script cannot. |
-| **WordPress** | Recipe ships, untested, and it is the hardest case — WordPress keeps its state in globals and assumes one request per process. Its bottleneck is usually the database, not the bootstrap. |
+| **Laravel** | Proven. `laravel_worker.rs` runs a real Laravel install in worker mode and checks two users' sessions stay separate across interleaved requests. |
+| **WordPress** | No recipe, deliberately. Worker mode was built for it and measured: pages come back 200 with the right title and silently missing their stylesheets. Runs perfectly under request-cycle. [Why](worker-mode.md#wordpress-why-there-is-no-recipe). |
 | **Magento** | No recipe yet. |
 
-Where the table says untested, it means nothing in this repository proves it
-against a real installation. That is a statement about evidence, not about
-difficulty — try it, and check your own application's behaviour before trusting
-it.
+Where the table says proven, a test in this repository runs that framework in
+worker mode against a real installation and checks its own defences still hold.
+Where it says no recipe, worker mode was tried and the result is recorded rather
+than shipped.
 
 See [worker mode](worker-mode.md) for what the model asks of your code, and
 [configuration](configuration.md) for every option.
