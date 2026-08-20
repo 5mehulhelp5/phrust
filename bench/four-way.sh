@@ -119,9 +119,21 @@ done
 
 echo "=== $(basename "$APP") $REQ — $WORKERS workers each, $CLIENT -c $C ==="
 printf "  %-8s %14s %14s %14s %14s\n" round "phrust wrk" "phrust r-c" "franken wrk" "franken cls"
+# Rotate which server is measured first. This machine's clocks swing between
+# 1.9GHz and 5.2GHz under sustained load, so whichever runs while the CPU is
+# coolest wins — measuring the four in a fixed order made a 1.8x difference look
+# like 1.0x. Rotating spreads that penalty evenly.
 for r in $(seq $ROUNDS); do
-  a=$(rps "http://127.0.0.1:18195$REQ"); b=$(rps "http://127.0.0.1:18196$REQ")
-  c=$(rps "http://127.0.0.1:18197$REQ"); d=$(rps "http://127.0.0.1:18198$REQ")
+  case $((r % 4)) in
+    0) a=$(rps "http://127.0.0.1:18195$REQ"); b=$(rps "http://127.0.0.1:18196$REQ")
+       c=$(rps "http://127.0.0.1:18197$REQ"); d=$(rps "http://127.0.0.1:18198$REQ");;
+    1) b=$(rps "http://127.0.0.1:18196$REQ"); c=$(rps "http://127.0.0.1:18197$REQ")
+       d=$(rps "http://127.0.0.1:18198$REQ"); a=$(rps "http://127.0.0.1:18195$REQ");;
+    2) c=$(rps "http://127.0.0.1:18197$REQ"); d=$(rps "http://127.0.0.1:18198$REQ")
+       a=$(rps "http://127.0.0.1:18195$REQ"); b=$(rps "http://127.0.0.1:18196$REQ");;
+    3) d=$(rps "http://127.0.0.1:18198$REQ"); a=$(rps "http://127.0.0.1:18195$REQ")
+       b=$(rps "http://127.0.0.1:18196$REQ"); c=$(rps "http://127.0.0.1:18197$REQ");;
+  esac
   printf "  %-8s %14s %14s %14s %14s\n" "$r" "$a" "$b" "$c" "$d"
 done
 

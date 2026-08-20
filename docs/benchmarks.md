@@ -579,16 +579,16 @@ address with `SO_REUSEPORT`. The kernel hands each connection to one of them, so
 a child pulls its own work instead of waiting for the master to push it, and a
 request never crosses a process boundary.
 
-Symfony `/whoami`, four workers, each server measured **alone** and warmed until
-its throughput stopped climbing:
+Symfony `/whoami`, four workers, all three servers running at once, measured in
+interleaved rounds with the order rotated (see below for why that matters):
 
 | | req/s |
 |---|---|
-| phrust worker, master relay | 16,200 |
-| phrust worker, **direct** | **30,000** |
-| FrankenPHP worker | 47,000 |
+| phrust worker, master relay | 19,900 |
+| phrust worker, **direct** | **36,200** |
+| FrankenPHP worker | 49,500 |
 
-Direct mode is worth about **1.85×**, and the profile shows why. Under the
+Direct mode is worth about **1.8×**, and the profile shows why. Under the
 master relay:
 
 ```
@@ -605,17 +605,41 @@ The master goes idle and the children get the CPU it was using. The work did not
 vanish — a child now parses its own HTTP — but the copying, framing and
 `connect()` per request did.
 
-FrankenPHP remains about 1.57× ahead of direct mode. What is left is not a
+FrankenPHP remains about 1.37× ahead of direct mode. What is left is not a
 process boundary any more; the likely remainder is a hand-written HTTP/1.1 parser
 against Caddy's, `auto_globals_jit=0`, and `SO_REUSEPORT` balancing *connections*
 rather than requests — a keep-alive client that lands unevenly leaves one child
 busier than another, where FrankenPHP's threads all pull from one queue.
 
-### A caution about this measurement
+### Why these are measured interleaved, and rotated
 
-An earlier run had all three servers running at once and measured them in turn.
-It reported the master relay at 34,000 and direct at 36,000 — a 6% difference
-rather than 85%. Running the servers alone reverses that. Two candidate
-explanations, neither yet proven: contention between the idle servers, or the
-master relay degrading under sustained load, which its `connect()`-per-request
-would explain. Until that is settled, benchmark one server at a time.
+The 6% figure an earlier revision reported for direct mode was a measurement
+artefact, and the cause is worth writing down because it will happen again.
+
+This machine's cores swing between 1.9GHz and 5.2GHz under sustained load, with
+thermal zones reaching 88C. Throughput therefore depends on *when* in a run a
+server is measured, not only on the server. Measured in a fixed order, whichever
+went first got the cool CPU: a 1.8x difference read as 1.0x, and a sequence of
+eight rounds against one server declined from 35,000 to 23,000 req/s with no
+change to the server at all.
+
+Two things were tried and rejected as explanations before landing on this one.
+File descriptors were checked and stay flat, so the master's `connect()` per
+request is not leaking. Core count was checked with `taskset`, and neither mode
+cares much: the master relay measured 19.6k, 25.0k and 21.3k on twelve, six and
+four cores, direct 33.2k, 36.7k and 32.7k. The master is not starved of cores —
+it is simply slower.
+
+So `bench/four-way.sh` runs every server at once and rotates which is measured
+first each round. Under that discipline five consecutive rounds agree within 5%:
+
+| | req/s |
+|---|---|
+| phrust worker, master relay | 17,800 - 21,100 |
+| phrust worker, direct | 34,700 - 36,800 |
+| FrankenPHP worker | 48,300 - 49,900 |
+
+One reading is left unexplained: a single run of the master relay alone reached
+35,000 req/s, which nothing since has reproduced. It is recorded here rather than
+dropped, because a number that cannot be reproduced is a reason to distrust the
+harness, not to quote the number.

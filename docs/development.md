@@ -104,6 +104,10 @@ Two things the script checks that a throughput number alone would not:
   fixed number of requests. A fixed warmup was a guess, and it was wrong: Laravel
   under phrust was still climbing after 300 requests each — 3.7k, then 10.6k,
   then 14.1k — which would have been published as a loss it had not taken.
+- **Servers are measured interleaved, with the order rotated.** Core clocks on a
+  loaded machine swing by more than the difference being measured, so a fixed
+  order hands the win to whoever runs while the CPU is cool. This turned a 1.8x
+  difference into a reported 1.0x once already.
 - **The load generator is `oha`, not `ab`.** `ab` is single-threaded and capped
   both servers at ~50k req/s regardless of workers or concurrency, which turned a
   real 66-85% gap into a published 5%. If a benchmark's numbers stop responding
