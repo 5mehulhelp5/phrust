@@ -157,6 +157,46 @@ A worker script that serves subtly broken pages is worse than no worker script,
 so there isn't one. `phrust init` says so in the generated `phrust.toml`, with
 the reason.
 
+## Magento: why there is no recipe
+
+Magento runs unchanged under `request-cycle` — storefront, customer pages,
+correct 404s, nothing asked of it. Under worker mode it does not run at all, and
+the way it fails is the reason this is written down.
+
+The first obstacle is the famous one:
+
+```
+LocalizedException: Area code is already set
+  at App/State.php:132, from App/Http->launch()
+```
+
+`State::setAreaCode()` throws on a second call and nothing in Magento clears it —
+`State` is not one of the 204 classes implementing `ResetAfterRequestInterface`.
+Clearing `_areaCode` by reflection gets past it, and Magento then serves a
+complete, correct-looking homepage on every request.
+
+That is where it gets dangerous. The request object is a shared instance in the
+object manager, built from the first request's `$_SERVER`. Every later URL is
+served the *first* URL's page, with HTTP 200:
+
+| URL | worker mode | request-cycle |
+|---|---|---|
+| `/` | Home page | Home page |
+| `/customer/account/login/` | **Home page** | Customer Login |
+| `/no-such-page-xyz` | **Home page, 200** | 404 Not Found |
+| `/customer/account/create/` | **Home page** | Create New Customer Account |
+
+Calling `_resetState()` on the request and response — both do implement the
+interface — changes the bytes returned but not the routing. That is the point of
+the 204: no small subset is enough. Magento's own `Resetter` is wired into the
+object manager's construction rather than registered as a service, so a worker
+script cannot reach it. Making Magento work in worker mode means changing how
+Magento builds its object manager, not writing a better entry script — which is
+why neither phrust nor FrankenPHP ships one.
+
+`magento.rs` pins the property this breaks: different URLs must return different
+pages. Any future recipe has to pass that before it can be believed.
+
 ## What it asks of your application
 
 Everything the request touches survives it. That is the trade: phrust stops

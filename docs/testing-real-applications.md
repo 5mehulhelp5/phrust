@@ -189,3 +189,23 @@ One measurement trap to avoid, which cost an hour here: WordPress
 canonical-redirects any request whose host and port do not match its configured
 `siteurl`. Serving the two modes on different ports produced a 301 with an empty
 body and looked exactly like a worker bug. Run both modes on the same port.
+
+
+## Magento
+
+Magento 2.4 with MariaDB and OpenSearch from `docker-compose.yml`. Installing it
+is Magento's own procedure and is not repeated here; the tests need
+`apps/magento/app/etc/env.php` to exist and the database to be reachable.
+
+```bash
+docker compose run --rm dev cargo test -p phrust --test magento -- --test-threads=1
+```
+
+| Property | How |
+|---|---|
+| The storefront serves | `/` returns 200 and a page, in `request-cycle`, with no changes to Magento. |
+| Different URLs return different pages | The homepage, the login page and a missing page must differ, and the missing one must be a 404. This is the property worker mode silently breaks — see [worker mode](worker-mode.md#magento-why-there-is-no-recipe). |
+
+The second test looks trivial and is not. Worker mode passes a naive check
+because every response is a valid, complete Magento page — just always the same
+one. Testing only `/` would have reported success.
