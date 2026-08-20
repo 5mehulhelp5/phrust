@@ -8,6 +8,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 mod config;
+mod init;
 mod supervisor;
 
 use config::Config;
@@ -23,6 +24,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspects a PHP application and writes a phrust.toml that runs it.
+    Init {
+        /// Application root. Defaults to the current directory.
+        path: Option<PathBuf>,
+        /// Replace an existing phrust.toml.
+        #[arg(long)]
+        force: bool,
+    },
     /// Runs the HTTP server and its zygote.
     ///
     /// Every option may come from a `phrust.toml` instead; flags given here
@@ -114,6 +123,13 @@ fn main() {
     let cli = Cli::parse();
 
     match cli.command {
+        Command::Init { path, force } => match init::run(path, force) {
+            Ok(()) => {}
+            Err(error) => {
+                eprintln!("phrust init: {error}");
+                std::process::exit(1);
+            }
+        },
         // The zygote must never enter a tokio runtime: it has to stay
         // single-threaded so that fork() is sound.
         Command::Zygote {

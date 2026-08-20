@@ -1,0 +1,62 @@
+# Running your PHP application
+
+```bash
+cd /path/to/your/app
+phrust init .
+phrust serve --config phrust.toml
+```
+
+That is the whole procedure. `init` works out what kind of application it is,
+where the front controller lives, and writes a `phrust.toml` you can read and
+edit.
+
+## What init decides
+
+It recognises Symfony, Laravel, WordPress and Magento by the marker files each
+framework's own tooling relies on — `artisan`, `bin/magento`, `wp-load.php`,
+`bin/console` plus `src/Kernel.php` — and falls back to plain PHP, looking for a
+front controller in `public/`, `web/`, `htdocs/` or the root.
+
+Order matters: Magento is checked before Symfony, because a Magento install's
+`composer.json` is full of Symfony components and a naive check calls it
+Symfony.
+
+**Whatever it finds, the generated configuration starts in `request-cycle`.**
+That model rebuilds the application for every request exactly as php-fpm does,
+so it asks the application for nothing and the first thing you do with phrust
+always works. Getting your application running and making it fast are separate
+steps, and this is the first one.
+
+## Making it fast
+
+Worker mode boots the application once and serves many requests from it. It is
+the only model that can beat php-fpm rather than match it — and it asks
+something in return, because your application's state now outlives the request.
+
+`init` writes the worker script for frameworks phrust has a recipe for, and
+comments the two lines that switch it on. It also tells you how much that recipe
+is worth trusting:
+
+| | what phrust claims |
+|---|---|
+| **Symfony** | Proven. `symfony_worker.rs` runs a real Symfony install in worker mode and checks that session isolation and authorization still hold. Measured at about 3× request-cycle. |
+| **Laravel** | Recipe ships, untested. It performs the container resets Laravel Octane performs, but Octane also patches framework internals a plain script cannot. |
+| **WordPress** | Recipe ships, untested, and it is the hardest case — WordPress keeps its state in globals and assumes one request per process. Its bottleneck is usually the database, not the bootstrap. |
+| **Magento** | No recipe yet. |
+
+Where the table says untested, it means nothing in this repository proves it
+against a real installation. That is a statement about evidence, not about
+difficulty — try it, and check your own application's behaviour before trusting
+it.
+
+See [worker mode](worker-mode.md) for what the model asks of your code, and
+[configuration](configuration.md) for every option.
+
+## If init gets it wrong
+
+It is a generator, not a runtime dependency: nothing phrust does later consults
+it. Edit `phrust.toml`, or write one yourself.
+
+`init` refuses to overwrite an existing `phrust.toml` — pass `--force` when you
+mean it — and leaves an existing worker script alone, because both are files you
+may have edited.
