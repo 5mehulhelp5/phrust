@@ -52,6 +52,16 @@ pub enum ZygoteError {
     /// The boot script left sockets open, which children would share.
     #[error("{0}")]
     BootOpenedSockets(String),
+    /// A configured path could not be resolved.
+    #[error("{role} {path}: {source}")]
+    UnreadablePath {
+        /// What the path was configured as: "worker script", "document root".
+        role: &'static str,
+        /// The path as the operator wrote it, so it can be recognised.
+        path: String,
+        /// What the filesystem said.
+        source: std::io::Error,
+    },
     /// A boot script was given under a model that cannot keep what it builds.
     #[error(
         "a boot script only works under fork-per-request, not {0}: PHP's request \
@@ -107,20 +117,30 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
 /// so a relative path is resolved twice and fails. Doing this once here also
 /// keeps it off the request path.
 fn resolve_paths(config: &mut ZygoteConfig) -> Result<(), ZygoteError> {
-    config.handler_script = config
-        .handler_script
-        .canonicalize()
-        .map_err(ZygoteError::Socket)?;
+    // Each of these names what it was resolving. They used to map into
+    // ZygoteError::Socket, so a worker script that had been moved or deleted
+    // was reported as "worker socket: No such file or directory" — an error
+    // about the wrong subsystem entirely, pointing at no file.
+    config.handler_script = resolve(&config.handler_script, "handler script")?;
     if let Some(docroot) = &config.docroot {
-        config.docroot = Some(docroot.canonicalize().map_err(ZygoteError::Socket)?);
+        config.docroot = Some(resolve(docroot, "document root")?);
     }
     if let Some(worker) = &config.worker_script {
-        config.worker_script = Some(worker.canonicalize().map_err(ZygoteError::Socket)?);
+        config.worker_script = Some(resolve(worker, "worker script")?);
     }
     if config.isolation.needs_worker_script() && config.worker_script.is_none() {
         return Err(ZygoteError::MissingWorkerScript);
     }
     Ok(())
+}
+
+/// Resolves one configured path, saying which one it was if it cannot be.
+fn resolve(path: &std::path::Path, role: &'static str) -> Result<PathBuf, ZygoteError> {
+    path.canonicalize().map_err(|source| ZygoteError::UnreadablePath {
+        role,
+        path: path.display().to_string(),
+        source,
+    })
 }
 
 /// Prepares whatever the children are going to inherit.

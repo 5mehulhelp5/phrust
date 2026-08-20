@@ -365,3 +365,65 @@ fn an_uncaught_exception_does_not_retire_the_worker() {
         "one failing request must not cost the application its boot"
     );
 }
+
+#[test]
+fn a_missing_worker_script_names_the_file() {
+    // This was reported as "worker socket: No such file or directory" — an
+    // error about the wrong subsystem, naming no file. Every path the zygote
+    // resolves went through the same io::Error conversion.
+    let port = 18188;
+    let missing = workspace("fixtures/worker/definitely-not-here.php");
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker/state.php"),
+            "--worker",
+            &missing,
+            "--mode",
+            "worker",
+            "--children",
+            "1",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut exited = None;
+    while Instant::now() < deadline {
+        if let Some(status) = server.try_wait().expect("try_wait") {
+            exited = Some(status);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if exited.is_none() {
+        server.kill().ok();
+        server.wait().ok();
+        panic!("a missing worker script must stop the server");
+    }
+
+    let mut stderr = String::new();
+    if let Some(pipe) = server.stderr.as_mut() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+
+    server.wait().ok();
+
+    assert!(
+        stderr.contains("worker script"),
+        "the error must say what it was resolving:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("definitely-not-here.php"),
+        "the error must name the file:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("worker socket"),
+        "a missing file is not a socket error:\n{stderr}"
+    );
+}

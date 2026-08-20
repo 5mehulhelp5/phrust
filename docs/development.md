@@ -89,9 +89,10 @@ warming each until its throughput settles. The current numbers and what they mea
 are in [benchmarks](benchmarks.md).
 
 The point of running it every time is to find out whether phrust is faster, not
-to confirm that it is. It is currently behind FrankenPHP in worker mode, and a
-change that closes that gap is worth more than one that improves a number we
-already lead on.
+to confirm that it is. It is currently 1.2-1.4x behind FrankenPHP in worker mode, and the profile says
+why: the master burns two cores relaying requests while the children sit idle a
+quarter of the time. A change that takes the master out of the request path is
+worth more than any number of micro-optimisations elsewhere.
 
 Two things the script checks that a throughput number alone would not:
 
@@ -102,3 +103,7 @@ Two things the script checks that a throughput number alone would not:
   fixed number of requests. A fixed warmup was a guess, and it was wrong: Laravel
   under phrust was still climbing after 300 requests each — 3.7k, then 10.6k,
   then 14.1k — which would have been published as a loss it had not taken.
+- **The load generator is `oha`, not `ab`.** `ab` is single-threaded and capped
+  both servers at ~50k req/s regardless of workers or concurrency, which turned a
+  real 66-85% gap into a published 5%. If a benchmark's numbers stop responding
+  to the variable you are changing, you are measuring the instrument.

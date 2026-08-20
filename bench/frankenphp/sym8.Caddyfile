@@ -1,0 +1,17 @@
+{
+	auto_https off
+	admin off
+	frankenphp {
+		num_threads 9
+		worker {
+			file /work/apps/symfony/public/phrust-worker.php
+			num 8
+		}
+	}
+}
+:8098 {
+	root /work/apps/symfony/public
+	@dynamic not file
+	rewrite @dynamic /phrust-worker.php
+	php
+}

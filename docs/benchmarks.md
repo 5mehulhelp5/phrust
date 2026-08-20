@@ -480,12 +480,10 @@ surviving into the application is a claim that needs checking, not a given.
 
 ## phrust against FrankenPHP
 
-`bench/four-way.sh <app-root> <path>` runs both servers side by side on the same
-machine, with the same application, the **same worker script**, the same worker
-count and the same PHP 8.5, measured in interleaved rounds after warming each
-until its throughput stops climbing. Both binaries are release builds.
-
-The worker scripts phrust ships end with
+`bench/four-way.sh <app-root> <path>` runs both servers side by side: same
+application, the **same worker script**, same worker count, same PHP 8.5, release
+builds both, each warmed until its throughput stops climbing. The shipped worker
+scripts end with
 
 ```php
 $loop = function_exists('phrust_handle_request')
@@ -493,58 +491,82 @@ $loop = function_exists('phrust_handle_request')
     : 'frankenphp_handle_request';
 ```
 
-so the file under test is literally the same one in both servers. This is a
-comparison of servers, not of worker scripts.
+so the file under test is literally the same one in both servers.
 
-### Four workers each, `ab -n 1000 -c 8`
-
-| | phrust worker | phrust request-cycle | FrankenPHP worker | FrankenPHP classic |
-|---|---|---|---|---|
-| Symfony 7.4 | 23,900 | 5,100 | **33,500** | 4,900 |
-| Laravel 13 | 14,300 | 3,600 | **19,400** | 3,800 |
-
-### Eight workers each, `ab -n 1000 -c 8`
+### Four workers each, `oha -c 64`
 
 | | phrust worker | phrust request-cycle | FrankenPHP worker | FrankenPHP classic |
 |---|---|---|---|---|
-| Symfony 7.4 | 30,500 | 8,000 | **32,100** | 7,200 |
-| Laravel 13 | 22,000 | 5,900 | **24,100** | 6,300 |
+| Symfony 7.4 | 35,400 | **5,600** | **50,400** | 4,800 |
+| Laravel 13 | 20,000 | 3,730 | **24,400** | 3,870 |
 
-### What this says
+### Where the time goes
 
-**FrankenPHP's worker is faster than phrust's, and the margin depends on how
-many workers you give each.** At four workers against eight concurrent clients
-it is 35–40% ahead; at eight workers it is 5–10% ahead. Read down its columns and
-the reason is plain: FrankenPHP gets ~32k on Symfony with four workers and ~32k
-with eight — it was already saturated at four. phrust needs eight workers to
-reach the same place.
+FrankenPHP's worker is **1.2× to 1.4× faster** than phrust's, and the reason is
+not PHP. Sampling CPU inside the phrust container under load, eight children:
 
-So the honest statement is not "FrankenPHP is 40% faster". It is **FrankenPHP
-extracts the same throughput from half as many workers**, and each phrust worker
-is a process holding its own booted application while each FrankenPHP worker is a
-thread inside one. That is a memory cost as well as a throughput one.
+```
+master     206%   ← two full cores, doing nothing but relaying
+children    75% each  ← idle a quarter of the time, waiting on the master
+zygote       0%
+```
 
-The likely cause is architectural rather than incidental: phrust's master accepts
-the connection and hands the request to a child over a Unix socket, so every
-request crosses a process boundary twice. FrankenPHP runs its PHP workers as
-threads inside the Go HTTP server and never does. Closing this is phrust's
-clearest remaining performance work.
+phrust's master accepts the connection, parses HTTP, opens **a new Unix socket
+per request** (`pool.rs` still carries the TODO that says so), encodes a frame,
+waits, decodes the response, buffers the whole body, and writes it out. That work
+costs more than two cores at eight workers, and while it happens the child that
+just finished has nothing to do. FrankenPHP's workers are threads inside the Go
+HTTP server and never cross a process boundary at all.
 
-**The php-fpm-equivalent modes are level.** phrust's `request-cycle` and
-FrankenPHP's classic mode are within a few per cent of each other in both
-directions — phrust ahead on Symfony, FrankenPHP ahead on Laravel. Neither has an
-advantage worth quoting.
+The gap is therefore largest where PHP does least: on a worker script that only
+echoes `ok`, FrankenPHP is 1.32× ahead (125,500 against 94,800 at four workers).
+On Laravel, whose per-request work is heavier, it narrows to 1.22×. The overhead
+is roughly fixed per request, so it matters less the more your application
+actually does.
 
-**Both worker modes beat both classic modes by 4–5×**, which remains the point
-worth making about worker mode generally.
+**phrust wins the php-fpm-equivalent comparison**: `request-cycle` beats
+FrankenPHP's classic mode on Symfony (5,600 against 4,800) and is level on
+Laravel. It is only worker mode where phrust is behind.
 
-### A correction
+### What would close it
 
-Earlier in this project's history it was recorded that phrust's Rust layer was
-not the bottleneck, on the grounds that debug and release builds measured about
-the same. That was wrong, and the measurement was taken from the host across
-published Docker ports, where the network overhead masked the difference.
-Measured in the container, the release build nearly doubles worker throughput —
-14k to 23k on Symfony. phrust's own plumbing is a substantial part of its
-per-request cost in worker mode, which is exactly what the FrankenPHP comparison
-shows from the other side.
+In descending order of expected effect, none of it speculative about *where* the
+time goes since the profile above says plainly:
+
+1. **Let children accept connections directly** (`SO_REUSEPORT`), taking the
+   master out of the request path entirely. In worker mode PHP owns routing, so
+   the master is not needed to dispatch; the kernel load-balances and each child
+   pulls its own work instead of waiting to be pushed. This is the one that
+   removes the 206%.
+2. **Pool the master-to-child connections** rather than `connect()`ing per
+   request — already a TODO in `pool.rs`.
+3. **Stop buffering the whole response body in the master** before relaying it.
+4. **`auto_globals_jit`**: phrust must run with it off, because with it on
+   `$_SERVER` is never populated in a worker (measured: `uri=MISSING` on every
+   request). FrankenPHP runs with it on. Fixing this means activating PHP's
+   auto-globals per request the way the engine intends rather than rebuilding all
+   six eagerly.
+
+None of that is physics. FrankenPHP's threads-in-one-process model is inherently
+cheaper than inter-process messaging, but phrust does not have to keep the master
+in the hot path to get process isolation — which is what buys a crashed child
+not taking the server with it, and a non-thread-safe PHP build.
+
+### A correction, and a lesson about instruments
+
+Earlier revisions of this document reported these numbers from `ab`, and said the
+gap at eight workers was 5%. That was wrong. `ab` is single-threaded and became
+the bottleneck long before either server did: it capped both at around 50,000
+req/s no matter the concurrency or worker count, which flattened a real 66-85%
+gap at eight workers into an apparent 5%. Re-measured with `oha`, which drives
+load from several threads, the gap widens with worker count rather than closing —
+the opposite of what was published.
+
+The tell was there to be read and was not: FrankenPHP's throughput had barely
+moved between four and eight workers, and the conclusion drawn from that was
+"FrankenPHP saturates the machine with half as many workers". The real
+explanation was that the client had saturated, not the server. Any benchmark
+whose numbers stop responding to the variable being changed is measuring the
+instrument.
+
+`bench/four-way.sh` now uses `oha` and warns loudly if it has to fall back.

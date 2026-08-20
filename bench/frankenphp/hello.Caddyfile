@@ -1,0 +1,17 @@
+{
+	auto_https off
+	admin off
+	frankenphp {
+		num_threads 5
+		worker {
+			file /work/fixtures/bench-hello/worker.php
+			num 4
+		}
+	}
+}
+:8098 {
+	root /work/fixtures/bench-hello
+	@dynamic not file
+	rewrite @dynamic /worker.php
+	php
+}

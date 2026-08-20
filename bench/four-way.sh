@@ -13,7 +13,7 @@ set -u
 APP=${1:?usage: four-way.sh <app-root> <path>}
 REQ=${2:?usage: four-way.sh <app-root> <path>}
 N=${N:-1000}
-C=${C:-8}
+C=${C:-64}
 WORKERS=${WORKERS:-4}
 ROUNDS=${ROUNDS:-4}
 PUB=$APP/public
@@ -84,7 +84,18 @@ EOF
 
 for port in 18195 18196 18197 18198; do ready $port || exit 1; done
 
-rps() { ab -n "$N" -c "$C" -q "$1" 2>/dev/null | awk '/Requests per second/ {print $4}'; }
+# ab is single-threaded and became the bottleneck long before the servers did:
+# it capped both at ~50k req/s and reported a 5% gap where there was really
+# 66-85%. oha drives load from several threads and does not.
+if [ -x ./bench/bin/oha ]; then
+  CLIENT="oha 8s"
+  rps() { ./bench/bin/oha -z 8s -c "$C" --no-tui "$1" 2>/dev/null | awk '/Requests\/sec/ {print $2}'; }
+else
+  echo "  WARNING: bench/bin/oha missing, falling back to ab — it will cap around"
+  echo "           50k req/s and understate any gap. Results are not trustworthy."
+  CLIENT="ab -n $N"
+  rps() { ab -n "$N" -c "$C" -q "$1" 2>/dev/null | awk '/Requests per second/ {print $4}'; }
+fi
 
 # Warm every server until it stops getting faster, rather than a fixed number of
 # requests. A fixed warmup is a guess, and the guess was wrong: Laravel under
@@ -106,7 +117,7 @@ for port in 18195 18196 18197 18198; do
   printf "    :%s settled at %s req/s after %s rounds\n" "$port" "$current" "$attempt"
 done
 
-echo "=== $(basename "$APP") $REQ — $WORKERS workers each, ab -n $N -c $C ==="
+echo "=== $(basename "$APP") $REQ — $WORKERS workers each, $CLIENT -c $C ==="
 printf "  %-8s %14s %14s %14s %14s\n" round "phrust wrk" "phrust r-c" "franken wrk" "franken cls"
 for r in $(seq $ROUNDS); do
   a=$(rps "http://127.0.0.1:18195$REQ"); b=$(rps "http://127.0.0.1:18196$REQ")
