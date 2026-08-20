@@ -45,6 +45,10 @@ fn the_demo_page_shows_one_bootstrap_across_many_children() {
             &workspace("fixtures/demo/app.php"),
             "--children",
             "4",
+            // The demo is about the warm zygote, so it names that model
+            // explicitly rather than relying on whatever the default is.
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             "0",
         ])

@@ -1,14 +1,128 @@
 //! A forked child: accepts connections and runs PHP, one request at a time.
 
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::rc::Rc;
 
 use phrust_proto::{Frame, HEADER_LEN, PhpRequest, decode, encode, payload_len};
 
+use crate::isolation::Isolation;
 use crate::zygote::ZygoteConfig;
 
 /// Serves requests until the child's limit is reached. Returns a process exit code.
 pub(crate) fn serve(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
+    if config.isolation.needs_worker_script() {
+        return serve_worker(listener, config);
+    }
+    serve_per_request(listener, config)
+}
+
+/// Serves with the application in charge: it boots once and loops.
+///
+/// The child hands `phrust_handle_request()` two closures — one that blocks for
+/// the next request, one that sends the response — and the PHP script's own
+/// `while` loop drives everything. Nothing between requests rebuilds the
+/// application.
+fn serve_worker(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
+    let Some(script) = config.worker_script.clone() else {
+        eprintln!("phrust: worker mode needs a worker script");
+        return 1;
+    };
+    let Some(script) = script.to_str().map(str::to_owned) else {
+        eprintln!("phrust: worker script path is not valid UTF-8");
+        return 1;
+    };
+    let listener = match listener.try_clone() {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("phrust child: cannot clone listener: {error}");
+            return 1;
+        }
+    };
+
+    // The worker script boots the application once and then loops, so it must
+    // outlive any single connection. The master opens a fresh connection per
+    // request, so accepting happens *inside* the loop's request source: an EOF
+    // means "that client is done", not "the application is done".
+    let stream: Rc<RefCell<Option<UnixStream>>> = Rc::new(RefCell::new(None));
+    let served = Rc::new(Cell::new(0u32));
+    let limit = config.requests_per_child;
+    let handler = config.handler_script.clone();
+
+    let incoming = Rc::clone(&stream);
+    let counter = Rc::clone(&served);
+    let outgoing = Rc::clone(&stream);
+
+    let result = phrust_php::run_worker(
+        &script,
+        move || {
+            loop {
+                if limit != 0 && counter.get() >= limit {
+                    return None;
+                }
+
+                // Take a connection if we do not have one.
+                if incoming.borrow().is_none() {
+                    match listener.accept() {
+                        Ok((accepted, _)) => *incoming.borrow_mut() = Some(accepted),
+                        Err(error) => {
+                            eprintln!("phrust child: accept failed: {error}");
+                            return None;
+                        }
+                    }
+                }
+
+                let request = {
+                    let mut held = incoming.borrow_mut();
+                    let connection = held.as_mut().expect("a connection was just taken");
+                    read_request(connection)
+                };
+
+                match request {
+                    Some(request) => {
+                        counter.set(counter.get() + 1);
+                        return phrust_php::request_info(&http_request(&request), &handler).ok();
+                    }
+                    // This client is finished; wait for the next one. The
+                    // application stays booted throughout.
+                    None => *incoming.borrow_mut() = None,
+                }
+            }
+        },
+        move |parts| {
+            let mut held = outgoing.borrow_mut();
+            let Some(connection) = held.as_mut() else {
+                return;
+            };
+            let frames = [
+                Frame::ResponseHead {
+                    status: parts.status,
+                    headers: parts.headers,
+                },
+                Frame::ResponseChunk(parts.body),
+                Frame::ResponseEnd {
+                    child_exiting: false,
+                },
+            ];
+            for frame in &frames {
+                if connection.write_all(&encode(frame)).is_err() {
+                    *held = None;
+                    return;
+                }
+            }
+        },
+    );
+
+    if let Err(error) = result {
+        eprintln!("phrust child: worker script failed: {error}");
+        return 1;
+    }
+    0
+}
+
+/// Serves one request at a time, with the server in charge of the loop.
+fn serve_per_request(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
     let mut served: u32 = 0;
 
     loop {
@@ -65,6 +179,20 @@ fn resolve_script(request: &PhpRequest, config: &ZygoteConfig) -> Option<std::pa
     }
 }
 
+/// The wire request as the PHP layer wants it.
+fn http_request(request: &PhpRequest) -> phrust_php::HttpRequest {
+    phrust_php::HttpRequest {
+        method: request.method.clone(),
+        uri: request.uri.clone(),
+        query: request.query.clone(),
+        headers: request.headers.clone(),
+        body: request.body.clone(),
+        remote_addr: request.remote_addr.clone(),
+        script_name: request.script_name.clone(),
+        path_info: request.path_info.clone(),
+    }
+}
+
 fn read_request(stream: &mut UnixStream) -> Option<PhpRequest> {
     let mut header = [0u8; HEADER_LEN];
     stream.read_exact(&mut header).ok()?;
@@ -112,16 +240,29 @@ fn respond(
         path_info: request.path_info.clone(),
     };
 
-    // On its last request the child runs PHP's full shutdown, so sessions are
-    // written back and shutdown functions fire. On any other request that would
-    // free the request arena and destroy the booted application.
-    let end = if exiting {
-        phrust_php::RequestEnd::Final
-    } else {
-        phrust_php::RequestEnd::Reuse
+    // Worker mode tears down the request instead of the process, so the child
+    // survives and an application assuming one request per process still works.
+    // Fork-per-request keeps the warm heap instead and runs PHP's full shutdown
+    // only on the child's last request, when there is nothing left to protect.
+    let outcome = match config.isolation {
+        // Worker mode never reaches here: the PHP script owns the loop and
+        // requests arrive through `phrust_handle_request()` instead.
+        Isolation::Worker => unreachable!("worker mode is driven from PHP"),
+        // The request is torn down and the process survives.
+        Isolation::RequestCycle => phrust_php::serve_isolated(&http, &script),
+        // The process is torn down and, until then, the request is not — except
+        // on the child's last request, when there is nothing left to protect.
+        Isolation::ForkPerRequest => {
+            let end = if exiting {
+                phrust_php::RequestEnd::Final
+            } else {
+                phrust_php::RequestEnd::Reuse
+            };
+            phrust_php::serve(&http, &script, end)
+        }
     };
 
-    let served = match phrust_php::serve(&http, &script, end) {
+    let served = match outcome {
         Ok(served) => served,
         Err(error) => {
             // phrust itself failed - an unresolvable script path, say. PHP

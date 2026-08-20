@@ -317,8 +317,14 @@ fn reusing_children_warns_because_front_controllers_are_not_re_executable() {
     // Symfony's public/index.php does `require_once autoload_runtime.php`, and
     // that file is what runs the kernel. Executed a second time in the same
     // child the require_once is a no-op, nothing runs, and the client gets an
-    // empty 200 — a silent failure, which is worse than a loud one. Until
-    // phrust grows a worker-loop API, the server must at least say so.
+    // empty 200 — a silent failure, which is worse than a loud one.
+    //
+    // This is a fork-per-request hazard specifically. Under request-cycle PHP's
+    // request shutdown resets `included_files`, so require_once re-arms and the
+    // second execution runs normally — proven by
+    // request_cycle_serves_a_declaring_script_repeatedly. Worker mode is the
+    // real answer for a front controller; this warning is for operators who
+    // reuse forked children instead.
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
         .args([
             "serve",
@@ -328,6 +334,8 @@ fn reusing_children_warns_because_front_controllers_are_not_re_executable() {
             &format!("{}/../../fixtures/warm/handler.php", env!("CARGO_MANIFEST_DIR")),
             "--children",
             "1",
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             "0",
         ])

@@ -1,0 +1,275 @@
+//! The isolation models, and what each one actually guarantees.
+//!
+//! `request-cycle` keeps the process and tears down the request — php-fpm's
+//! model, which any application tolerates. `worker` keeps both: the application
+//! boots once and drives the loop itself, which is the only model that avoids
+//! rebuilding it per request.
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+fn workspace(relative: &str) -> String {
+    format!("{}/../../{relative}", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn get(port: u16) -> (u16, String) {
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "--max-time",
+            "20",
+            "-w",
+            "\n%{http_code}",
+            &format!("http://127.0.0.1:{port}/"),
+        ])
+        .output()
+        .expect("curl");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    (status.trim().parse().unwrap_or(0), body.to_owned())
+}
+
+fn start(port: u16, mode: &str) -> std::process::Child {
+    let server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker/state.php"),
+            "--children",
+            "2",
+            "--mode",
+            mode,
+            "--requests-per-child",
+            "0",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server
+}
+
+fn field<'a>(body: &'a str, key: &str) -> &'a str {
+    body.split_whitespace()
+        .find_map(|part| part.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("no {key} in {body:?}"))
+}
+
+#[test]
+fn request_cycle_serves_a_declaring_script_repeatedly() {
+    // Under fork-per-request this file is fine only because each child runs it
+    // once. On a persistent child it is re-executed, and without a request cycle
+    // PHP would refuse: "Cannot redeclare phrust_worker_helper()".
+    let port = 18170;
+    let mut server = start(port, "request-cycle");
+
+    let responses: Vec<(u16, String)> = (0..30).map(|_| get(port)).collect();
+    let pids: HashSet<&str> = responses.iter().map(|(_, b)| field(b, "pid")).collect();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    for (status, body) in &responses {
+        assert_eq!(*status, 200, "a request failed on a persistent child: {body:?}");
+        assert_eq!(field(body, "fn"), "ok", "the declared function was unusable");
+        assert_eq!(field(body, "class"), "declared", "the declared class was unusable");
+    }
+
+    // The point of worker mode: the processes stay.
+    assert!(
+        pids.len() <= 3,
+        "children are not persisting: {} distinct pids over 30 requests",
+        pids.len()
+    );
+}
+
+#[test]
+fn request_cycle_lets_no_state_survive_a_request() {
+    // The other half of the contract. The process persists; nothing it did does.
+    let port = 18171;
+    let mut server = start(port, "request-cycle");
+
+    let responses: Vec<(u16, String)> = (0..30).map(|_| get(port)).collect();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    let leaked: Vec<&String> = responses
+        .iter()
+        .map(|(_, body)| body)
+        .filter(|body| field(body, "state") == "LEAKED")
+        .collect();
+
+    assert!(
+        leaked.is_empty(),
+        "{} of 30 requests saw a previous request's globals: {:?}",
+        leaked.len(),
+        leaked.first()
+    );
+}
+
+#[test]
+fn fork_per_request_still_works_and_still_forks() {
+    // The other model remains available and behaves as documented: a fresh
+    // process per request, so a declaring script is also fine — for the
+    // opposite reason.
+    let port = 18172;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker/state.php"),
+            "--children",
+            "2",
+            "--mode",
+            "fork-per-request",
+            "--requests-per-child",
+            "1",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let responses: Vec<(u16, String)> = (0..20).map(|_| get(port)).collect();
+    let pids: HashSet<&str> = responses.iter().map(|(_, b)| field(b, "pid")).collect();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    for (status, body) in &responses {
+        assert_eq!(*status, 200, "fork-per-request failed: {body:?}");
+        assert_eq!(field(body, "state"), "fresh");
+    }
+    assert!(
+        pids.len() > 3,
+        "fork-per-request should use a new process each time, saw {} pids",
+        pids.len()
+    );
+}
+
+
+// ── worker mode: the application stays booted ───────────────────────────────
+
+fn worker_field<'a>(body: &'a str, key: &str) -> &'a str {
+    body.split_whitespace()
+        .find_map(|part| part.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("no {key} in {body:?}"))
+}
+
+#[test]
+fn worker_mode_boots_the_application_once_per_child() {
+    // The property that distinguishes a worker from php-fpm: the bootstrap
+    // happens once per child, not once per request. An earlier version of this
+    // code reused the process but re-ran the script, which looks correct if you
+    // only check that pids repeat — so the boot id and the counter are what
+    // this asserts on.
+    const CHILDREN: usize = 2;
+    let port = 18180;
+
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/worker.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/worker.php"),
+            "--mode",
+            "worker",
+            "--children",
+            &CHILDREN.to_string(),
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let responses: Vec<(u16, String)> = (0..24).map(|_| get(port)).collect();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    for (status, body) in &responses {
+        assert_eq!(*status, 200, "worker mode failed a request: {body:?}");
+    }
+
+    let boots: HashSet<&str> = responses
+        .iter()
+        .map(|(_, body)| worker_field(body, "boot_id"))
+        .collect();
+    assert_eq!(
+        boots.len(),
+        CHILDREN,
+        "the application booted {} times over 24 requests; it must boot once per \
+         child. Boot ids: {boots:?}",
+        boots.len()
+    );
+
+    // Per-child state must accumulate, which only happens if nothing resets it.
+    let highest: u32 = responses
+        .iter()
+        .map(|(_, body)| worker_field(body, "served").parse().unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        highest > 1,
+        "no child served more than one request, so the loop is not looping"
+    );
+}
+
+#[test]
+fn worker_mode_without_a_worker_script_says_so() {
+    let port = 18181;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker/state.php"),
+            "--mode",
+            "worker",
+            "--children",
+            "1",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut exited = None;
+    while Instant::now() < deadline {
+        if let Some(status) = server.try_wait().expect("try_wait") {
+            exited = Some(status);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mut stderr = String::new();
+    if let Some(pipe) = server.stderr.as_mut() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    server.kill().ok();
+    server.wait().ok();
+
+    assert!(exited.is_some(), "worker mode without a script must not start serving");
+    assert!(
+        stderr.contains("worker script"),
+        "the error must say what is missing:\n{stderr}"
+    );
+}

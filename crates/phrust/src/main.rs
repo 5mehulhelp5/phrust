@@ -11,6 +11,7 @@ mod config;
 mod supervisor;
 
 use config::Config;
+use phrust_zygote::Isolation;
 use supervisor::Supervisor;
 
 #[derive(Parser)]
@@ -45,6 +46,9 @@ enum Command {
         /// Front controller inside the document root.
         #[arg(long)]
         index: Option<String>,
+        /// Script that boots the application and loops (worker mode).
+        #[arg(long)]
+        worker: Option<PathBuf>,
         /// Probe the document root for the requested path. Off sends every
         /// request to the front controller.
         #[arg(long)]
@@ -58,6 +62,10 @@ enum Command {
         /// Requests a child serves before exiting. 0 means unlimited.
         #[arg(long)]
         requests_per_child: Option<u32>,
+        /// Isolation model: "worker" (php-fpm style, the default) or
+        /// "fork-per-request" (a child forked from a warm zygote).
+        #[arg(long)]
+        mode: Option<String>,
     },
     /// Runs only the zygote. Started by `serve`; not intended for direct use.
     #[command(hide = true)]
@@ -74,9 +82,15 @@ enum Command {
         /// Document root, when the master resolves scripts per request.
         #[arg(long)]
         docroot: Option<PathBuf>,
+        /// Script that boots the application and loops, in worker mode.
+        #[arg(long)]
+        worker: Option<PathBuf>,
         /// Newline-separated PHP ini overrides.
         #[arg(long, default_value = "")]
         ini: String,
+        /// Isolation model: "worker" or "fork-per-request".
+        #[arg(long, default_value = "worker")]
+        isolation: String,
         /// Number of children.
         #[arg(long)]
         children: usize,
@@ -106,12 +120,23 @@ fn main() {
             boot,
             handler,
             docroot,
+            worker,
             ini,
+            isolation,
             children,
             requests_per_child,
         } => {
+            let isolation = match isolation.parse::<Isolation>() {
+                Ok(isolation) => isolation,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            };
             let config = phrust_zygote::ZygoteConfig {
                 ini,
+                isolation,
+                worker_script: worker,
                 boot_script: boot,
                 handler_script: handler,
                 docroot,
@@ -131,10 +156,12 @@ fn main() {
             handler,
             docroot,
             index,
+            worker,
             discover,
             static_files,
             children,
             requests_per_child,
+            mode,
         } => {
             let mut settings = match &config {
                 Some(path) => match Config::load(path) {
@@ -165,6 +192,9 @@ fn main() {
             if let Some(index) = index {
                 settings.php.index = index;
             }
+            if worker.is_some() {
+                settings.php.worker = worker;
+            }
             if let Some(discover) = discover {
                 settings.routing.discover = discover;
             }
@@ -174,8 +204,17 @@ fn main() {
             if let Some(children) = children {
                 settings.pool.children = children;
             }
-            if let Some(requests_per_child) = requests_per_child {
+            if requests_per_child.is_some() {
                 settings.pool.requests_per_child = requests_per_child;
+            }
+            if let Some(mode) = mode {
+                settings.pool.mode = match mode.parse::<Isolation>() {
+                    Ok(isolation) => isolation,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(2);
+                    }
+                };
             }
 
             if settings.php.docroot.is_none() && settings.php.handler.is_none() {
@@ -194,7 +233,8 @@ fn serve(settings: Config) {
     let docroot = settings.php.docroot.clone();
     let index = settings.php.index.clone();
     let children = settings.pool.children;
-    let requests_per_child = settings.pool.requests_per_child;
+    let requests_per_child = settings.pool.requests_per_child();
+    let isolation = settings.pool.mode;
 
     // In document-root mode the child still needs a handler for the frames the
     // master sends with no script named; the front controller is the right one.
@@ -230,7 +270,14 @@ fn serve(settings: Config) {
         args.push(boot.into());
     }
 
-    if requests_per_child != 1 {
+    args.push("--isolation".into());
+    args.push(isolation.name().into());
+    if let Some(worker) = &settings.php.worker {
+        args.push("--worker".into());
+        args.push(worker.clone().into());
+    }
+
+    if isolation == Isolation::ForkPerRequest && requests_per_child != 1 {
         tracing::warn!(
             requests_per_child,
             "children will be reused, so the entry script runs more than once \
@@ -238,7 +285,8 @@ fn serve(settings: Config) {
              Symfony's public/index.php uses require_once, so its second \
              execution does nothing and returns an empty 200. Use \
              --requests-per-child 1 unless the entry script is known to be \
-             re-executable. Reused children also leak about 3.5 kB per request \
+             re-executable, or worker mode (pool.mode = \"worker\") to boot the \
+             application once and keep it. Reused children also leak about 3.5 kB per request \
              that carries query, POST or cookie data - a known unfixed bug. See \
              docs/internals/memory.md"
         );

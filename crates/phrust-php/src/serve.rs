@@ -75,6 +75,53 @@ pub fn serve(
     script: &Path,
     end: RequestEnd,
 ) -> Result<Served, PhpError> {
+    let (info, script_path) = build(request, script)?;
+
+    phrust_sys::begin_request(&info)?;
+    let executed = phrust_sys::execute_file(&script_path);
+    // Finish the request even when the script failed: PHP has written its error
+    // message to the output buffer and the client should receive it, and on a
+    // final request shutdown must still run.
+    let mut parts = phrust_sys::finish_request(end);
+
+    let php_failed = executed.is_err();
+    if php_failed && parts.status < 400 {
+        // PHP sets 500 itself when it reports a fatal, so this is only a
+        // backstop for the paths where it did not get that far.
+        parts.status = 500;
+    }
+    Ok(Served { parts, php_failed })
+}
+
+/// Serves one request through a complete PHP request cycle, as php-fpm does.
+///
+/// The child stays alive; the *request* is what gets torn down. Everything
+/// userland created is destroyed afterwards, so an application that assumes one
+/// request per process works unchanged — which is what makes long-lived workers
+/// usable with Magento and Symfony.
+pub fn serve_isolated(request: &HttpRequest, script: &Path) -> Result<Served, PhpError> {
+    let (info, script_path) = build(request, script)?;
+
+    // A PHP fatal comes back as a complete response: the error output is in
+    // the body and PHP has set 500. This used to substitute an empty body for
+    // it, which turned every application error into a blank 500 page.
+    let mut parts = phrust_sys::serve_isolated(&info, &script_path)?;
+    if parts.status == 0 {
+        parts.status = 500;
+    }
+    Ok(Served {
+        parts,
+        // The request cycle already reset everything, so the child is clean.
+        php_failed: false,
+    })
+}
+
+/// Builds the PHP-facing request info and resolved script path.
+pub fn request_info(request: &HttpRequest, script: &Path) -> Result<RequestInfo, PhpError> {
+    build(request, script).map(|(info, _)| info)
+}
+
+fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), PhpError> {
     let script_path = script
         .to_str()
         .ok_or_else(|| PhpError::Path(script.display().to_string()))?;
@@ -132,30 +179,18 @@ pub fn serve(
         server_vars.push((cgi_key(name), value.clone()));
     }
 
-    let info = RequestInfo {
-        method: request.method.clone(),
-        uri: request.uri.clone(),
-        query: request.query.clone(),
-        content_type: header(&request.headers, "content-type").map(str::to_owned),
-        cookies: header(&request.headers, "cookie").map(str::to_owned),
-        server_vars,
-        body: request.body.clone(),
-    };
-
-    phrust_sys::begin_request(&info)?;
-    let executed = phrust_sys::execute_file(script_path);
-    // Finish the request even when the script failed: PHP has written its error
-    // message to the output buffer and the client should receive it, and on a
-    // final request shutdown must still run.
-    let mut parts = phrust_sys::finish_request(end);
-
-    let php_failed = executed.is_err();
-    if php_failed && parts.status < 400 {
-        // PHP sets 500 itself when it reports a fatal, so this is only a
-        // backstop for the paths where it did not get that far.
-        parts.status = 500;
-    }
-    Ok(Served { parts, php_failed })
+    Ok((
+        RequestInfo {
+            method: request.method.clone(),
+            uri: request.uri.clone(),
+            query: request.query.clone(),
+            content_type: header(&request.headers, "content-type").map(str::to_owned),
+            cookies: header(&request.headers, "cookie").map(str::to_owned),
+            server_vars,
+            body: request.body.clone(),
+        },
+        script_path.to_owned(),
+    ))
 }
 
 #[cfg(test)]

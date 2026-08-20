@@ -331,38 +331,12 @@ pub fn begin_request(info: &RequestInfo) -> Result<(), SysError> {
     // SAFETY: valid inside an open request.
     unsafe { phrust_sapi_deactivate() };
 
-    REQUEST.with(|state| {
-        let mut state = state.borrow_mut();
-        state.server_vars = info
-            .server_vars
-            .iter()
-            .map(|(name, value)| (to_c(name), to_c(value)))
-            .collect();
-        state.body = info.body.clone();
-        state.body_read = 0;
-        state.status = 200;
-        state.headers.clear();
-    });
+    install_request(info);
     let _ = take_output();
 
-    let method = to_c(&info.method);
-    let uri = to_c(&info.uri);
-    let query = to_c(&info.query);
-    let content_type = info.content_type.as_deref().map(to_c);
-    let cookies = info.cookies.as_deref().map(to_c);
-
-    // SAFETY: the shim copies every string, so these may be dropped after the call.
+    // SAFETY: request info must be in place before `sapi_activate` sets up POST
+    // reading, and superglobals are rebuilt from both.
     unsafe {
-        phrust_set_request_info(
-            method.as_ptr(),
-            uri.as_ptr(),
-            query.as_ptr(),
-            content_type.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            info.body.len(),
-            cookies.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-        );
-        // Order matters: request info must be in place before `sapi_activate`
-        // sets up POST reading, and superglobals are rebuilt from both.
         phrust_sapi_activate();
         phrust_refresh_superglobals();
     }
@@ -387,6 +361,97 @@ pub enum RequestEnd {
     Final,
 }
 
+/// Runs one complete PHP request cycle, the way php-fpm does.
+///
+/// `php_request_startup` builds the superglobals from the request info set
+/// here, and `php_request_shutdown` destroys every trace of the request
+/// afterwards — userland globals, classes declared at run time, sessions
+/// written back, destructors run.
+///
+/// This is what lets a long-lived child serve many requests from an
+/// application that assumes one request per process. Nothing survives, so
+/// nothing leaks; the cost is that a warm heap cannot survive either, which is
+/// why this and the fork-per-request model are alternatives rather than layers.
+pub fn serve_isolated(info: &RequestInfo, script: &str) -> Result<ResponseParts, SysError> {
+    install_request(info);
+
+    // SAFETY: valid after `init`; paired with the shutdown below.
+    if unsafe { phrust_request_startup() } != 0 {
+        return Err(SysError::RequestStartup);
+    }
+    let _ = take_output();
+
+    let executed = execute_file(script);
+
+    // SAFETY: paired with the startup above. Runs shutdown functions, writes
+    // sessions back and frees the request arena.
+    unsafe { phrust_request_shutdown() };
+
+    let body = take_output();
+    let mut parts = REQUEST.with(|state| {
+        let state = state.borrow();
+        ResponseParts {
+            status: state.status,
+            headers: state.headers.clone(),
+            body,
+        }
+    });
+    match executed {
+        // A PHP fatal is the *application's* failure, not phrust's: PHP has
+        // already written its error output into the body and set the status to
+        // 500, so this is a complete response and the client should get it.
+        // Discarding it here sent an empty 500 and hid the error from whoever
+        // had to debug it. Only a phrust-level failure has nothing to send.
+        Ok(_) => Ok(parts),
+        Err(SysError::Fatal) | Err(SysError::Execute) => {
+            // PHP promotes a fatal to 500 only when display_errors is *off*
+            // (main.c guards it with `!PG(display_errors)`), because otherwise
+            // the error text is the page. phrust runs with display_errors on so
+            // the message reaches the client, which means phrust owns the
+            // status. Without this a fatal is served as a 200.
+            if parts.status < 400 {
+                parts.status = 500;
+            }
+            Ok(parts)
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// Points PHP at this request without starting or cycling anything.
+fn install_request(info: &RequestInfo) {
+    REQUEST.with(|state| {
+        let mut state = state.borrow_mut();
+        state.server_vars = info
+            .server_vars
+            .iter()
+            .map(|(name, value)| (to_c(name), to_c(value)))
+            .collect();
+        state.body = info.body.clone();
+        state.body_read = 0;
+        state.status = 200;
+        state.headers.clear();
+    });
+
+    let method = to_c(&info.method);
+    let uri = to_c(&info.uri);
+    let query = to_c(&info.query);
+    let content_type = info.content_type.as_deref().map(to_c);
+    let cookies = info.cookies.as_deref().map(to_c);
+
+    // SAFETY: the shim copies every string, so these may be dropped after.
+    unsafe {
+        phrust_set_request_info(
+            method.as_ptr(),
+            uri.as_ptr(),
+            query.as_ptr(),
+            content_type.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            info.body.len(),
+            cookies.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+        );
+    }
+}
+
 /// Flushes output and collects the status, headers and body PHP produced.
 pub fn finish_request(end: RequestEnd) -> ResponseParts {
     match end {
@@ -403,4 +468,97 @@ pub fn finish_request(end: RequestEnd) -> ResponseParts {
             body,
         }
     })
+}
+
+// ── the worker contract ─────────────────────────────────────────────────────
+
+thread_local! {
+    /// Wired up for the lifetime of a worker script; `None` otherwise.
+    static WORKER: RefCell<Option<WorkerBridge>> = const { RefCell::new(None) };
+}
+
+/// Connects `phrust_handle_request()` to whatever is delivering requests.
+///
+/// The PHP script owns the loop, so the server has to be callable *from* PHP
+/// rather than the other way round. These two closures are that interface.
+struct WorkerBridge {
+    /// Blocks until the next request arrives, or `None` when the child retires.
+    next: Box<dyn FnMut() -> Option<RequestInfo>>,
+    /// Sends the response the handler produced.
+    finish: Box<dyn FnMut(ResponseParts)>,
+}
+
+/// Invoked by `phrust_handle_request()` before calling the handler.
+///
+/// # Safety
+/// Called only by the C shim, from inside a worker script.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
+    let info = WORKER.with(|worker| {
+        worker
+            .borrow_mut()
+            .as_mut()
+            .and_then(|bridge| (bridge.next)())
+    });
+
+    match info {
+        Some(info) => {
+            // Cycle the SAPI, not the request: the application stays booted,
+            // which is the whole point of a worker.
+            if begin_request(&info).is_err() {
+                return 0;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
+/// Invoked by `phrust_handle_request()` after the handler returns.
+///
+/// # Safety
+/// Called only by the C shim, from inside a worker script.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phrust_rs_worker_finish() {
+    let parts = finish_request(RequestEnd::Reuse);
+    WORKER.with(|worker| {
+        if let Some(bridge) = worker.borrow_mut().as_mut() {
+            (bridge.finish)(parts);
+        }
+    });
+}
+
+/// Runs a worker script, which boots the application once and then loops.
+///
+/// The script is executed inside a single PHP request that is never shut down,
+/// so everything it builds survives for the child's lifetime. Each iteration of
+/// its loop cycles only the SAPI — superglobals, headers, the POST buffer — via
+/// `phrust_handle_request()`.
+///
+/// Returns when the script's loop ends, which happens when `next` yields
+/// `None`.
+pub fn run_worker(
+    script: &str,
+    next: impl FnMut() -> Option<RequestInfo> + 'static,
+    finish: impl FnMut(ResponseParts) + 'static,
+) -> Result<(), SysError> {
+    WORKER.with(|worker| {
+        *worker.borrow_mut() = Some(WorkerBridge {
+            next: Box::new(next),
+            finish: Box::new(finish),
+        });
+    });
+
+    // One request context for the whole worker, exactly as the zygote does for
+    // a warm heap: the script's globals must outlive any individual request.
+    let started = unsafe { phrust_request_startup() } == 0;
+    let result = if started {
+        let _ = take_output();
+        execute_file(script).map(|_| ())
+    } else {
+        Err(SysError::RequestStartup)
+    };
+
+    WORKER.with(|worker| *worker.borrow_mut() = None);
+    result
 }

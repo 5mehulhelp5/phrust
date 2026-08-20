@@ -33,8 +33,12 @@ discover     = true
 static_files = true
 
 [pool]
-children           = 16
-requests_per_child = 1
+children = 16
+mode     = "worker"          # or "fork-per-request"
+
+# Optional. Unset, it follows the model: never recycle under "worker",
+# once under "fork-per-request".
+# requests_per_child = 500
 ```
 
 Minimal is two lines:
@@ -87,20 +91,50 @@ resolve.
 
 ## `[pool]`
 
+### `mode`
+
+How a request is isolated from the next one — really, *what gets torn down*
+between them. This is the setting that decides phrust's performance character.
+
+**`worker`** — nothing is torn down. The application boots once and drives the
+loop itself through `phrust_handle_request()`; only SAPI state cycles between
+requests. The only model that avoids rebuilding your application, and the only
+one that can beat php-fpm. Needs a worker script and an application that
+tolerates its own state surviving. See [worker mode](worker-mode.md).
+
+**`request-cycle`** (the default) — children persist and each request runs a complete
+PHP request cycle: `php_request_startup`, the script, `php_request_shutdown`.
+The shutdown destroys everything userland created, so an application that
+assumes one request per process works unchanged. This is what php-fpm does, and
+it measures **456 req/s on Magento against php-fpm's 437**.
+
+**`fork-per-request`** — the whole process is torn down: a child is forked per request from a zygote holding a
+booted application, skipping the bootstrap entirely. Costs about 1 ms per
+request in `fork()` and copy-on-write faults, and requires an entry script that
+tolerates being the only thing the process ever runs — which rules out Symfony's
+`public/index.php` and Magento's `pub/index.php`. Worth it only when the
+bootstrap is expensive enough to beat that millisecond.
+
+A boot script has no effect in worker mode: PHP's request shutdown frees
+whatever it built. phrust warns rather than silently ignoring it.
+
 ### `requests_per_child`
 
-How many requests a child serves before exiting.
+How many requests a child serves before exiting. **Leave it unset unless you
+have a reason** — it then follows the isolation model:
 
-**`1`** (the default) — every request is served by a child forked fresh from
-the warm zygote. State cannot leak between requests, because no state survives.
-This is the only setting that works with framework front controllers: Symfony's
-`public/index.php` does `require_once`, so a second execution in the same child
-does nothing and returns an empty 200.
+| `mode` | default | why |
+|---|---|---|
+| `worker` | `0` — never recycle | matches php-fpm's `pm.max_requests = 0` |
+| `fork-per-request` | `1` | serving exactly one request *is* that model |
 
-**Anything else** — children are reused. Faster, and phrust warns at startup,
-because the entry script must be re-executable and almost no framework's is.
-See [the warm request mechanism](internals/warm-request-mechanism.md) for what
-does and does not reset between requests.
+Setting it to `1` under `worker` forks a child per request anyway and throws
+away the only thing worker mode is for. Setting it above `1` under
+`fork-per-request` reuses a warm child, which requires a re-executable entry
+script — almost no framework has one — and phrust warns when you do.
+
+A finite value under `worker` is the useful case: it bounds any leak an
+application has, exactly as `pm.max_requests` does for php-fpm.
 
 ### `children`
 

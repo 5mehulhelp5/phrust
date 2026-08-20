@@ -13,6 +13,76 @@
 #include <string.h>
 #include <stdlib.h>
 
+/* ------------------------------------------------------------------------ */
+/* The worker contract                                                       */
+/*                                                                           */
+/* `phrust_handle_request(callable $handler): bool` is a real PHP function,   */
+/* registered as an extension below. It inverts control: the application      */
+/* boots once and then drives the loop, so nothing is re-bootstrapped between */
+/* requests.                                                                  */
+/*                                                                            */
+/*     $app = require 'bootstrap.php';        // once, ever                   */
+/*     while (phrust_handle_request(fn () => $app->handle())) {}              */
+/*                                                                            */
+/* Each call blocks until the master sends a request, installs the            */
+/* superglobals for it, invokes the handler, flushes the response, and        */
+/* returns true — or false when this child should retire.                     */
+/* ------------------------------------------------------------------------ */
+
+extern int phrust_rs_worker_next_request(void);
+extern void phrust_rs_worker_finish(void);
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_phrust_handle_request, 0, 1, _IS_BOOL, 0)
+    ZEND_ARG_TYPE_INFO(0, handler, IS_CALLABLE, 0)
+ZEND_END_ARG_INFO()
+
+PHP_FUNCTION(phrust_handle_request)
+{
+    zend_fcall_info fci;
+    zend_fcall_info_cache fcc;
+    zval retval;
+
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_FUNC(fci, fcc)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (!phrust_rs_worker_next_request()) {
+        /* No more work: the child is retiring. */
+        RETURN_FALSE;
+    }
+
+    ZVAL_UNDEF(&retval);
+    fci.retval = &retval;
+    fci.param_count = 0;
+    fci.params = NULL;
+
+    /* A handler that fatals or calls exit() must not unwind through Rust. */
+    zend_first_try {
+        if (zend_call_function(&fci, &fcc) == SUCCESS) {
+            zval_ptr_dtor(&retval);
+        }
+    } zend_catch {
+        /* The response, whatever there is of it, is still sent below. */
+    } zend_end_try();
+
+    phrust_rs_worker_finish();
+    RETURN_TRUE;
+}
+
+static const zend_function_entry phrust_functions[] = {
+    PHP_FE(phrust_handle_request, arginfo_phrust_handle_request)
+    PHP_FE_END
+};
+
+static zend_module_entry phrust_module_entry = {
+    STANDARD_MODULE_HEADER,
+    "phrust",
+    phrust_functions,
+    NULL, NULL, NULL, NULL, NULL,
+    "0.1.0",
+    STANDARD_MODULE_PROPERTIES
+};
+
 /* Implemented in Rust (crates/phrust-sys/src/lib.rs). */
 extern size_t phrust_rs_ub_write(const char *str, size_t len);
 extern void phrust_rs_log_message(const char *message, int syslog_type_int);
@@ -124,7 +194,8 @@ static void sapi_phrust_register_variables(zval *track_vars_array)
 
 static int sapi_phrust_startup(sapi_module_struct *sapi_module)
 {
-    return php_module_startup(sapi_module, NULL);
+    /* Registers phrust_handle_request() so worker scripts can call it. */
+    return php_module_startup(sapi_module, &phrust_module_entry);
 }
 
 static sapi_module_struct phrust_sapi_module = {
@@ -209,6 +280,21 @@ int phrust_request_startup(void)
     if (php_request_startup() == FAILURE) {
         return -1;
     }
+
+    /* php_request_startup() does not reset the status code, and a child that
+     * serves more than one request keeps whatever the last one set. Two things
+     * break if this is left alone, and the second is not obvious:
+     *
+     *   - a 302 from the previous request is still in place for this one, so a
+     *     response that never sets a status inherits someone else's redirect;
+     *   - PHP only turns an uncaught fatal into a 500 when the code is exactly
+     *     200 (main.c: `if (!SG(headers_sent) && http_response_code == 200)`),
+     *     so a stale code silently suppresses the 500 and the client gets the
+     *     error output under the wrong status.
+     *
+     * The warm path resets this in phrust_sapi_activate() for the same reason.
+     */
+    SG(sapi_headers).http_response_code = 200;
     return 0;
 }
 

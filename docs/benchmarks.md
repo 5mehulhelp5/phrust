@@ -29,6 +29,106 @@ leak between requests, because every request starts from a freshly forked copy
 of the pristine post-boot heap — for about a millisecond. Spec §14.2 sets the
 kill criterion at a p99 penalty above 5ms; the early signal is well inside it.
 
+## 2026-08-19 — where the server actually matters
+
+One page cannot answer "is phrust faster", because the answer depends entirely
+on how much work the request does. `bench/workload/` takes its weight from the
+query string, so the whole range can be measured with one fixture. Four workers
+each, three interleaved rounds per point, medians.
+
+| workload | phrust | nginx + php-fpm | ratio |
+|---|---|---|---|
+| empty (server overhead only) | 47,063/s | 41,434/s | **1.14×** |
+| light CPU | 1,477/s | 1,445/s | 1.02× |
+| 10 database queries | 7,254/s | 7,881/s | 0.92× |
+| 10 queries + 20 file operations | 3,501/s | 3,437/s | 1.02× |
+| 50 queries + 50 files + CPU | 763/s | 753/s | 1.01× |
+| the same, served from a file cache | 46,080/s | 42,163/s | **1.09×** |
+
+**The server is only worth measuring when it is the bottleneck.** With no work to
+do, phrust is 14% ahead. As soon as a request touches MySQL the two are
+indistinguishable — and the one point where phrust is *behind* sits inside the
+same noise band, so it should not be read as a finding either.
+
+The last row is the one that matters commercially. A cache hit is a cheap
+request again, so the gap returns. A shop serving most traffic from a full-page
+cache spends most of its requests in the regime where phrust is ~10% ahead, and
+the rest in the regime where nothing distinguishes the servers.
+
+That is the honest guidance: **phrust's efficiency shows up on cache hits and
+light endpoints, and is irrelevant on the heavy uncached path.** Anyone choosing
+a runtime to speed up slow, database-bound pages is solving the wrong problem —
+those pages are not slow because of the server.
+
+## 2026-08-19 — worker mode: phrust reaches parity with php-fpm
+
+The result after making persistent workers the default, which is what php-fpm
+has always done and what phrust should have done from the start.
+
+**Correction.** This section first reported 456 against 437 and called it a 4%
+win. That was measured with a Magento demo container running six children on the
+same box, plus several orphaned containers. Re-measured with the box cleared and
+the two servers' runs *interleaved* five times:
+
+```
+round 1   phrust 407   fpm 436        medians
+round 2   phrust 457   fpm 444        phrust 429
+round 3   phrust 429   fpm 430        fpm    430
+round 4   phrust 415   fpm 420
+round 5   phrust 443   fpm 402
+```
+
+A tie. Worker mode took phrust from 249 req/s to ~429 — a 72% improvement that
+closed the entire deficit — but it does not overtake php-fpm. The table below is
+the original, uninterleaved measurement and overstates phrust by a few percent.
+
+Magento 2.4-develop, 222 modules, DI compiled, PHP 8.5.9 in all three, four
+workers each, identical 27,201-byte responses. `ab -k -c4 -n400`, three runs.
+
+| | req/s | p50 | p99 | procs | Σ RSS | Σ PSS |
+|---|---|---|---|---|---|---|
+| **phrust (worker mode)** | **456** | 9 ms | **11 ms** | 5 | 268 MB | 83 MB |
+| nginx + php-fpm | 437 | 9 ms | 12 ms | 4 | 227 MB | **73 MB** |
+| FrankenPHP (classic) | 375 | 10 ms | 15 ms | 1 | 162 MB | 162 MB |
+| phrust (fork per request) | 249 | 16 ms | 18 ms | 5 | 73 MB | 24 MB |
+
+**phrust is 4% ahead of nginx + php-fpm**, with a slightly better tail, and 22%
+ahead of FrankenPHP. The runs are tight on both leaders (452/461/456 against
+437/435/439), so the lead is real — but it is a lead, not a rout. Memory is 83 MB
+against fpm's 73 MB; fpm still wins there, and its four processes to our five
+explain part of it.
+
+### What changed
+
+Nothing about the HTTP layer, the SAPI, or the protocol. Only how a request is
+isolated from the next one.
+
+The original default forked a child per request, so that no state could survive
+and unmodified applications would work. That reasoning was sound and the cost was
+never measured: **1.07 ms per request**, which turned out to be the entire
+deficit against php-fpm.
+
+php-fpm solves the same problem for free by cycling the *request* rather than the
+*process*. `php_request_shutdown()` destroys everything userland created — which
+is why Magento's area code and Symfony's `require_once` state simply vanish
+between requests there. phrust had that call from the first week and only used it
+when a child was about to exit.
+
+Worker mode calls it every request. Children persist, no fork happens on the
+request path, and phrust's server layer — measured at 36,062 req/s against
+nginx + php-fpm's 24,218 on pure overhead — finally shows through.
+
+### The two models, and when each is right
+
+| `[pool] mode` | isolation by | pays | use when |
+|---|---|---|---|
+| `worker` (default) | PHP's request shutdown | bootstrap per request | almost always |
+| `fork-per-request` | a fresh process | ~1 ms fork and copy-on-write | the bootstrap is very expensive *and* the entry script tolerates being the only thing that runs |
+
+On Magento the bootstrap is ~2.6 ms and the fork ~1 ms, so neither dominates —
+which is why the two models measured within 10% of each other before, both below
+fpm. Worker mode wins because it removes a cost without adding one.
+
 ## 2026-08-19 — what worker mode would be worth on Magento
 
 The measurement that explains why every runtime in this comparison is stuck at

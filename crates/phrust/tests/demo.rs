@@ -46,6 +46,10 @@ fn http_requests_are_served_by_warm_children() {
             &workspace("fixtures/warm/handler.php"),
             "--children",
             "4",
+            // "Warm children" means a heap inherited through fork(), which is
+            // what a boot script produces and only this model keeps.
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             "0",
         ])

@@ -62,13 +62,13 @@ bench "FrankenPHP (classic)" http://localhost:8099/ franken
 pkill -f frankenphp; sleep 2
 
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub \
-  --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+  --children 4 --mode worker --requests-per-child 0 >/dev/null 2>&1 &
 for i in $(seq 1 200); do curl -sf -o /dev/null http://localhost:8097/ && break; sleep 0.5; done
-bench "phrust (cold)" http://localhost:8097/ phrust
+bench "phrust (worker mode)" http://localhost:8097/ phrust
 pkill -f "0.0.0.0:8097"; sleep 2
 
-target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub --index index-warm.php \
-  --boot apps/magento/phrust-boot.php --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub \
+  --children 4 --mode fork-per-request --requests-per-child 1 >/dev/null 2>&1 &
 for i in $(seq 1 200); do curl -sf -o /dev/null http://localhost:8097/ && break; sleep 0.5; done
-bench "phrust (warm zygote)" http://localhost:8097/ phrust
+bench "phrust (fork per request)" http://localhost:8097/ phrust
 pkill -f "0.0.0.0:8097"

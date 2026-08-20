@@ -26,6 +26,10 @@ fn start_with_boot(port: u16, boot: &str) -> (bool, String) {
             &workspace("fixtures/resilience/handler.php"),
             "--children",
             "2",
+            // Boot scripts belong to the fork model: worker mode runs none,
+            // because PHP's request shutdown would free whatever they built.
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             "0",
         ])

@@ -257,8 +257,13 @@ fn a_failing_boot_script_stops_the_server_starting() {
             &workspace("fixtures/resilience/handler.php"),
             "--children",
             "2",
+            // A boot script belongs to fork-per-request; no other model keeps
+            // what it builds. Without this the server refuses for that reason
+            // instead, and never reaches the failing script at all.
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
-            "0",
+            "1",
         ])
         .spawn()
         .expect("spawn phrust");
@@ -268,10 +273,13 @@ fn a_failing_boot_script_stops_the_server_starting() {
         if let Some(status) = server.try_wait().expect("try_wait") {
             break status;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the server neither exited nor refused: a half-booted zygote is serving"
-        );
+        if Instant::now() >= deadline {
+            // Kill before panicking: a survivor holds the port and this
+            // binary's stdout, which hangs the whole test target.
+            server.kill().ok();
+            server.wait().ok();
+            panic!("the server neither exited nor refused: a half-booted zygote is serving");
+        }
         std::thread::sleep(Duration::from_millis(50));
     };
 
@@ -283,6 +291,55 @@ fn a_failing_boot_script_stops_the_server_starting() {
         get(port, "/").0,
         0,
         "nothing may be listening after a failed boot"
+    );
+}
+
+#[test]
+fn a_boot_script_is_refused_when_the_model_would_discard_it() {
+    // Silently ignoring it was worse than either alternative: the operator
+    // believes the application is warm, every request pays the bootstrap, and
+    // a broken boot script is never even executed to fail.
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:18112",
+            "--boot",
+            &workspace("fixtures/resilience/handler.php"),
+            "--handler",
+            &workspace("fixtures/resilience/handler.php"),
+            "--children",
+            "1",
+            "--mode",
+            "request-cycle",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = server.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            server.kill().ok();
+            server.wait().ok();
+            panic!("an unusable boot script must stop the server, not be ignored");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let mut stderr = String::new();
+    if let Some(pipe) = server.stderr.as_mut() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+
+    assert!(!status.success(), "must exit non-zero, got {status}");
+    assert!(
+        stderr.contains("fork-per-request"),
+        "the error must name the model that would use it:\n{stderr}"
     );
 }
 
@@ -450,14 +507,14 @@ fn killing_the_master_takes_the_whole_worker_tree_with_it() {
 }
 
 #[test]
-fn a_handler_declaring_functions_needs_the_default_recycling() {
-    // A documented constraint, kept honest by a test.
+fn a_declaring_handler_needs_either_recycling_or_worker_mode() {
+    // A constraint of the fork-per-request model, kept honest by a test.
     //
-    // A reused child executes the handler file again with PHP's function table
-    // still populated, so a top-level `function` or `class` fatals with
-    // "Cannot redeclare" from the second request onwards. With the default
-    // requests_per_child=1 each child runs the handler exactly once, so it
-    // cannot happen. See docs/internals/warm-request-mechanism.md.
+    // Re-executing the handler in a child that still has PHP's function table
+    // populated fatals with "Cannot redeclare". Two things avoid it:
+    // recycling the child after one request, or worker mode, where PHP's
+    // request shutdown clears the table between requests. This test covers the
+    // first; `worker_mode.rs` covers the second.
     let handler = workspace("fixtures/resilience/redeclare.php");
 
     // Default recycling: every request succeeds.
@@ -465,7 +522,8 @@ fn a_handler_declaring_functions_needs_the_default_recycling() {
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
         .args([
             "serve", "--listen", &format!("127.0.0.1:{port}"),
-            "--handler", &handler, "--children", "2", "--requests-per-child", "1",
+            "--handler", &handler, "--children", "2",
+            "--mode", "fork-per-request", "--requests-per-child", "1",
         ])
         .spawn()
         .expect("spawn phrust");
@@ -487,7 +545,8 @@ fn a_handler_declaring_functions_needs_the_default_recycling() {
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
         .args([
             "serve", "--listen", &format!("127.0.0.1:{port}"),
-            "--handler", &handler, "--children", "1", "--requests-per-child", "0",
+            "--handler", &handler, "--children", "1",
+            "--mode", "fork-per-request", "--requests-per-child", "0",
         ])
         .spawn()
         .expect("spawn phrust");
@@ -502,8 +561,8 @@ fn a_handler_declaring_functions_needs_the_default_recycling() {
     let failures: Vec<&(u16, String)> = reused.iter().filter(|(status, _)| *status != 200).collect();
     assert!(
         !failures.is_empty(),
-        "if this passes, reused children no longer hit redeclaration and the \
-         constraint documented in warm-request-mechanism.md is obsolete: {reused:?}"
+        "a reused fork-per-request child no longer hits redeclaration; the \
+         constraint in warm-request-mechanism.md would be obsolete: {reused:?}"
     );
     assert!(
         failures.iter().any(|(_, body)| body.contains("redeclare")),

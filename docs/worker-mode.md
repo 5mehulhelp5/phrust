@@ -1,0 +1,91 @@
+# Worker mode
+
+The application boots once and then serves requests, like any long-running
+service. It is the only one of phrust's three models that does not rebuild your
+application on every request — and therefore the only one that can be faster
+than php-fpm rather than equal to it.
+
+## The contract
+
+`phrust_handle_request()` is a real PHP function, registered by phrust's SAPI at
+module startup. Control is inverted: your script owns the loop.
+
+```php
+<?php
+// Everything above the loop runs once, for the life of the process.
+$kernel = require __DIR__ . '/bootstrap.php';
+
+while (phrust_handle_request(static function () use ($kernel): void {
+    $kernel->handle(Request::createFromGlobals())->send();
+})) {
+}
+```
+
+Each call blocks until a request arrives, installs its superglobals, invokes
+your closure, sends whatever it wrote, and returns `true` — or `false` when the
+child should retire, which ends the loop and the process.
+
+```toml
+[php]
+worker = "/srv/app/phrust-worker.php"
+
+[pool]
+mode     = "worker"
+children = 16
+```
+
+phrust refuses to start in worker mode without a script, and says which setting
+is missing.
+
+## What it is worth
+
+An application whose bootstrap costs 250 ms, four workers each:
+
+| | req/s | bootstraps over 12 requests |
+|---|---|---|
+| phrust, worker mode | **31,000 – 55,000** | 4 — one per child |
+| nginx + php-fpm | 14.8 | 12 — one per request |
+
+php-fpm's figure is simply the arithmetic: four workers divided by a 250 ms
+bootstrap is about 16 requests a second. It cannot do better, because it rebuilds
+the application every time.
+
+**That ratio is not what you will see.** The fixture's bootstrap is deliberately
+brutal. Magento's, in a warm server with opcache, is about 9 ms — which makes the
+realistic figure **~10×**, measured separately in
+[benchmarks](benchmarks.md). The point of the fixture is that the win scales
+with bootstrap cost, and that the mechanism does what it claims.
+
+## What it asks of your application
+
+Everything the request touches survives it. That is the trade: phrust stops
+resetting your application, so your application has to.
+
+- **Global and static state persists.** A static cache that was correct under
+  php-fpm because the process died may now serve one user's data to another.
+- **Frameworks resist.** Magento raises `Area code is already set` on a second
+  launch in one process. Symfony's `public/index.php` uses `require_once` and
+  does nothing the second time. Both need a worker entry point rather than their
+  standard front controller.
+- **Sessions, output buffers, `setlocale`, the default timezone** — anything the
+  application sets and does not reset is now shared with the next request.
+
+This is the same contract FrankenPHP and RoadRunner ask for, and the same reason
+neither can run stock Magento in worker mode. It is not a phrust limitation; it
+is what "the application stays booted" means.
+
+If you cannot meet it, use `request-cycle` — the default — which behaves exactly
+like php-fpm and asks nothing of your code.
+
+## Choosing a model
+
+| | app rebuilt per request | needs from the application |
+|---|---|---|
+| `worker` | no | a worker script, and state discipline |
+| `request-cycle` | yes | nothing |
+| `fork-per-request` | no, but ~1 ms fork per request | an entry script that runs exactly once |
+
+Worker mode is worth the discipline when the bootstrap is expensive.
+Measure yours first: instrument a cold request and see how much of it is
+bootstrap rather than work. On Symfony Demo that was 0.64 ms of 9 ms, and worker
+mode would save nothing worth having.

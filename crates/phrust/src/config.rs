@@ -8,6 +8,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use phrust_zygote::Isolation;
 use serde::Deserialize;
 
 /// A parsed `phrust.toml`.
@@ -50,6 +51,11 @@ pub struct Php {
     pub handler: Option<PathBuf>,
     /// Script run once in the zygote, before any fork.
     pub boot: Option<PathBuf>,
+    /// Script that boots the application and loops, under worker mode.
+    ///
+    /// The application owns the request loop and calls
+    /// `phrust_handle_request()`; nothing between requests rebuilds it.
+    pub worker: Option<PathBuf>,
     /// Newline-separated ini overrides.
     #[serde(default)]
     pub ini: String,
@@ -80,8 +86,22 @@ pub struct Pool {
     #[serde(default = "default_children")]
     pub children: usize,
     /// Requests a child serves before exiting. `0` means never recycle.
-    #[serde(default = "default_requests_per_child")]
-    pub requests_per_child: u32,
+    ///
+    /// Absent, this follows the isolation model: never for `worker`, once for
+    /// `fork-per-request`. Pinning it to `1` under `worker` would fork a child
+    /// per request anyway and lose the only thing that model is for.
+    pub requests_per_child: Option<u32>,
+    /// How a request is isolated from the next one.
+    #[serde(default, deserialize_with = "deserialize_isolation")]
+    pub mode: Isolation,
+}
+
+fn deserialize_isolation<'de, D>(deserializer: D) -> Result<Isolation, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    name.parse().map_err(serde::de::Error::custom)
 }
 
 fn default_listen() -> SocketAddr {
@@ -96,9 +116,7 @@ fn yes() -> bool {
 fn default_children() -> usize {
     4
 }
-fn default_requests_per_child() -> u32 {
-    1
-}
+
 
 impl Default for Php {
     /// Serde's field defaults apply only when deserializing, so a derived
@@ -111,6 +129,7 @@ impl Default for Php {
             index: default_index(),
             handler: None,
             boot: None,
+            worker: None,
             ini: String::new(),
         }
     }
@@ -135,8 +154,17 @@ impl Default for Pool {
     fn default() -> Self {
         Self {
             children: default_children(),
-            requests_per_child: default_requests_per_child(),
+            requests_per_child: None,
+            mode: Isolation::default(),
         }
+    }
+}
+
+impl Pool {
+    /// Requests a child serves before exiting, resolved against the model.
+    pub fn requests_per_child(&self) -> u32 {
+        self.requests_per_child
+            .unwrap_or_else(|| self.mode.default_requests_per_child())
     }
 }
 
@@ -190,6 +218,49 @@ mod tests {
     }
 
     #[test]
+    fn recycling_follows_the_isolation_model_unless_pinned() {
+        // The trap this exists to prevent: worker mode with
+        // requests_per_child = 1 forks a child per request anyway, throwing
+        // away the only thing worker mode is for.
+        let default = Config::parse("[php]\ndocroot = \"/a\"\n").expect("parses");
+        assert_eq!(
+            default.pool.mode,
+            Isolation::RequestCycle,
+            "the default must be the model that asks nothing of the application"
+        );
+        assert_eq!(
+            default.pool.requests_per_child(),
+            0,
+            "reusing the child is the whole point of not forking"
+        );
+
+        let worker = Config::parse("[php]\ndocroot = \"/a\"\n\n[pool]\nmode = \"worker\"\n")
+            .expect("parses");
+        assert_eq!(worker.pool.mode, Isolation::Worker);
+        assert_eq!(worker.pool.requests_per_child(), 0, "workers must not recycle by default");
+
+        let forking = Config::parse(
+            "[php]\ndocroot = \"/a\"\n\n[pool]\nmode = \"fork-per-request\"\n",
+        )
+        .expect("parses");
+        assert_eq!(forking.pool.mode, Isolation::ForkPerRequest);
+        assert_eq!(forking.pool.requests_per_child(), 1, "a forked child serves one request");
+
+        let pinned = Config::parse(
+            "[php]\ndocroot = \"/a\"\n\n[pool]\nrequests_per_child = 500\n",
+        )
+        .expect("parses");
+        assert_eq!(pinned.pool.requests_per_child(), 500, "an explicit value wins");
+    }
+
+    #[test]
+    fn an_unknown_isolation_model_is_refused() {
+        let error = Config::parse("[php]\ndocroot = \"/a\"\n\n[pool]\nmode = \"forking\"\n")
+            .expect_err("must be refused");
+        assert!(error.contains("forking"), "the error must name it: {error}");
+    }
+
+    #[test]
     fn a_minimal_file_gets_sensible_defaults() {
         let config = Config::parse("[php]\ndocroot = \"/srv/app/public\"\n").expect("parses");
 
@@ -197,8 +268,9 @@ mod tests {
         assert_eq!(config.php.index, "index.php");
         assert_eq!(config.pool.children, 4);
         assert_eq!(
-            config.pool.requests_per_child, 1,
-            "the safe default must survive an unspecified file"
+            config.pool.requests_per_child(),
+            0,
+            "worker mode must not recycle after every request"
         );
         assert!(config.routing.discover);
         assert!(config.routing.static_files);
@@ -224,6 +296,7 @@ mod tests {
             [pool]
             children = 16
             requests_per_child = 500
+            mode = "fork-per-request"
             "#,
         )
         .expect("parses");
@@ -234,8 +307,9 @@ mod tests {
         assert_eq!(config.php.ini, "memory_limit=512M");
         assert!(!config.routing.discover);
         assert!(!config.routing.static_files);
+        assert_eq!(config.pool.mode, Isolation::ForkPerRequest);
         assert_eq!(config.pool.children, 16);
-        assert_eq!(config.pool.requests_per_child, 500);
+        assert_eq!(config.pool.requests_per_child(), 500);
     }
 
     #[test]

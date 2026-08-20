@@ -18,6 +18,9 @@ fn main() {
         handler_script: args[3].clone().into(),
         socket_path: args[1].clone().into(),
         docroot: None,
+        worker_script: None,
+        // The tests that use this binary exercise the warm-heap model.
+        isolation: phrust_zygote::Isolation::ForkPerRequest,
         children: args[4].parse().expect("children"),
         requests_per_child: args[5].parse().expect("requests_per_child"),
     };

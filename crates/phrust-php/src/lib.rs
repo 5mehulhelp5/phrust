@@ -9,5 +9,5 @@ mod interpreter;
 mod serve;
 
 pub use interpreter::{Interpreter, PhpError, Request, execute_in_current_request};
-pub use phrust_sys::{RequestEnd, ResponseParts};
-pub use serve::{HttpRequest, Served, serve};
+pub use phrust_sys::{RequestEnd, RequestInfo, ResponseParts, run_worker};
+pub use serve::{HttpRequest, Served, request_info, serve, serve_isolated};

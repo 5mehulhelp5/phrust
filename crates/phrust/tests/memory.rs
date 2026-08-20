@@ -112,6 +112,10 @@ fn start_pool(port: u16, requests_per_child: &str) -> std::process::Child {
             &workspace("fixtures/memory/handler.php"),
             "--children",
             "2",
+            // These measure a heap inherited through fork(), which only the
+            // fork-per-request model produces.
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             requests_per_child,
         ])
@@ -141,6 +145,8 @@ fn children_share_most_of_their_memory() {
             &workspace("fixtures/memory/handler.php"),
             "--children",
             &CHILDREN.to_string(),
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             "0",
         ])
@@ -339,7 +345,12 @@ fn a_reused_child_does_not_leak_memory_per_request() {
             &workspace("fixtures/memory/handler.php"),
             "--children",
             "2",
-            // The mode under test: children are never recycled.
+            // The mode under test: a child that keeps a warm heap and is never
+            // recycled, so it never runs PHP's request shutdown. That is
+            // fork-per-request with recycling off — and it is the only model
+            // that uses a boot script at all.
+            "--mode",
+            "fork-per-request",
             "--requests-per-child",
             "0",
         ])
