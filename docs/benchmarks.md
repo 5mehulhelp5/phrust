@@ -449,20 +449,25 @@ Being explicit, because a 100× headline invites over-reading:
   the shape is right, but fpm's own overhead is not in the number.
 
 
-## Symfony under worker mode
+## Worker mode against request-cycle, per framework
 
-Symfony 7.4 (skeleton with security and twig), four workers each, `ab -n 500
--c 4`, worker and request-cycle interleaved on the same box and warmed first.
-Reproduce with `bench/symfony-worker.sh`.
+`bench/worker-gain.sh <app-root> <path>` — four workers each, `ab -n 1000 -c 8`,
+the two modes interleaved on the same box and warmed first, `APP_ENV=prod`.
 
-| mode | `APP_ENV=prod` | `APP_ENV=dev` |
-|---|---|---|
-| worker | **10,400 – 11,000** req/s | 8,200 – 8,800 req/s |
-| request-cycle | 3,200 – 3,700 req/s | 3,000 – 3,150 req/s |
+| | worker | request-cycle | gain |
+|---|---|---|---|
+| Symfony 7.4 (`/`) | **11,375 – 11,617** req/s | 4,183 – 4,332 | 2.7× |
+| Laravel 13 (`/up`) | **7,993 – 8,406** req/s | 2,640 – 3,021 | 2.8× |
 
-About **3×**, against phrust's own php-fpm-equivalent mode rather than a
-different server — same binary, same application, same worker count, so the
-isolation model is the only variable.
+Measured against phrust's own php-fpm-equivalent mode rather than a different
+server — same binary, same application, same worker count, so the isolation
+model is the only variable.
+
+Earlier Symfony figures in this document's history were taken with `-c 4` from
+the host rather than `-c 8` in the container, and read higher in absolute terms.
+The ratio held at 2.7–3.0× across every variation, which is the number worth
+carrying; the absolutes are not comparable across harnesses and should not be
+quoted as though they were.
 
 The boot-id control matters as much as the throughput: 4 distinct kernels across
 12 requests under worker mode, one per child, against 12 under request-cycle.

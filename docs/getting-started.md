@@ -49,6 +49,11 @@ worker mode against a real installation and checks its own defences still hold.
 Where it says no recipe, worker mode was tried and the result is recorded rather
 than shipped.
 
+Framework guides, with measured numbers and troubleshooting:
+
+- [Running Symfony](running-symfony.md)
+- [Running Laravel](running-laravel.md)
+
 See [worker mode](worker-mode.md) for what the model asks of your code, and
 [configuration](configuration.md) for every option.
 

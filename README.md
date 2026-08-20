@@ -29,6 +29,8 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Benchmarks](docs/benchmarks.md) — measured, caveats included
 - [Testing real applications](docs/testing-real-applications.md) — Symfony, session isolation, security
 - [Getting started](docs/getting-started.md) — `phrust init`, and running any PHP app
+- [Running Symfony](docs/running-symfony.md) — quick start, worker mode, troubleshooting
+- [Running Laravel](docs/running-laravel.md) — quick start, worker mode, troubleshooting
 - [Worker mode](docs/worker-mode.md) — the application boots once and serves
 - [Warm boot](docs/warm-boot.md) — what it is worth, measured
 - [Configuration](docs/configuration.md) — `phrust.toml`, routing, pool

@@ -89,18 +89,17 @@ loop.
 
 ### Measured
 
-Symfony 7.4, four workers each, `ab -n 500 -c 4`, both modes interleaved on the
-same box, warmed first:
+`bench/worker-gain.sh <app-root> <path>`, four workers each, `ab -n 1000 -c 8`,
+both modes interleaved on the same box and warmed first, `APP_ENV=prod`:
 
-| | req/s | kernels built per 12 requests |
-|---|---|---|
-| worker (`APP_ENV=prod`) | **10,400 – 11,000** | 4 — one per child |
-| request-cycle (`APP_ENV=prod`) | 3,200 – 3,700 | 12 |
-| worker (`APP_ENV=dev`) | 8,200 – 8,800 | 4 |
-| request-cycle (`APP_ENV=dev`) | 3,000 – 3,150 | 12 |
+| | worker | request-cycle | gain |
+|---|---|---|---|
+| Symfony 7.4 | **11,375 – 11,617** req/s | 4,183 – 4,332 | 2.7× |
+| Laravel 13 | **7,993 – 8,406** req/s | 2,640 – 3,021 | 2.8× |
 
-**About 3×** on a real application, against phrust's own php-fpm-equivalent mode.
-Reproduce with `bench/symfony-worker.sh`.
+Against phrust's own php-fpm-equivalent mode — same binary, same application,
+same worker count, so the isolation model is the only variable. Both built 4
+kernels across 12 requests under worker mode against 12 under request-cycle.
 
 That this is 3× and not the fixture's 3,000× is the honest shape of the result:
 the win is the bootstrap you stop paying, and Symfony's is milliseconds, not the
