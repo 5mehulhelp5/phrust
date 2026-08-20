@@ -447,3 +447,27 @@ Being explicit, because a 100× headline invites over-reading:
 - **The memory comparison is against independent PHP processes, not php-fpm.**
   fpm workers are also independent processes that each boot the application, so
   the shape is right, but fpm's own overhead is not in the number.
+
+
+## Symfony under worker mode
+
+Symfony 7.4 (skeleton with security and twig), four workers each, `ab -n 500
+-c 4`, worker and request-cycle interleaved on the same box and warmed first.
+Reproduce with `bench/symfony-worker.sh`.
+
+| mode | `APP_ENV=prod` | `APP_ENV=dev` |
+|---|---|---|
+| worker | **10,400 – 11,000** req/s | 8,200 – 8,800 req/s |
+| request-cycle | 3,200 – 3,700 req/s | 3,000 – 3,150 req/s |
+
+About **3×**, against phrust's own php-fpm-equivalent mode rather than a
+different server — same binary, same application, same worker count, so the
+isolation model is the only variable.
+
+The boot-id control matters as much as the throughput: 4 distinct kernels across
+12 requests under worker mode, one per child, against 12 under request-cycle.
+Without that, a throughput number proves only that something got faster.
+
+`APP_ENV=prod` was verified to actually reach PHP (`getenv`) rather than assumed
+— phrust rebuilds the superglobals per request, so an environment variable
+surviving into the application is a claim that needs checking, not a given.

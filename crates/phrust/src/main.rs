@@ -62,7 +62,8 @@ enum Command {
         /// Requests a child serves before exiting. 0 means unlimited.
         #[arg(long)]
         requests_per_child: Option<u32>,
-        /// Isolation model: "worker" (php-fpm style, the default) or
+        /// Isolation model: "worker" (the application boots once and loops),
+        /// "request-cycle" (php-fpm's model, the default), or
         /// "fork-per-request" (a child forked from a warm zygote).
         #[arg(long)]
         mode: Option<String>,
@@ -88,8 +89,8 @@ enum Command {
         /// Newline-separated PHP ini overrides.
         #[arg(long, default_value = "")]
         ini: String,
-        /// Isolation model: "worker" or "fork-per-request".
-        #[arg(long, default_value = "worker")]
+        /// Isolation model: "worker", "request-cycle" or "fork-per-request".
+        #[arg(long, default_value = "request-cycle")]
         isolation: String,
         /// Number of children.
         #[arg(long)]

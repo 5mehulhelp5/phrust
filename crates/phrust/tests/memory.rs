@@ -268,22 +268,49 @@ fn tree_pss(master: u32) -> u64 {
         .sum()
 }
 
+/// Requests until the zygote's PSS stops climbing, and returns that plateau.
+///
+/// A fixed warmup is a guess about how long the ramp lasts, and the guess was
+/// wrong: on a cold page cache one run measured 56 MB climbing to the 69 MB
+/// plateau that the next two runs started at, and reported the ramp as a 13 MB
+/// leak. The ramp is not a leak — PSS is a *proportional* share, so the zygote's
+/// figure moves as forked children come and go sharing its pages, and it only
+/// settles once the heap is fully resident and the child population is steady.
+///
+/// Measuring from the plateau is what makes the growth assertion mean what it
+/// says. Returns the last sample if it never settles, so a genuine unbounded
+/// leak still fails rather than looping.
+fn warm_until_stable(port: u16, master: u32) -> u64 {
+    const BATCH: usize = 200;
+    const SETTLED_KB: u64 = 512;
+    const GIVE_UP_AFTER: usize = 12;
+
+    let mut previous = zygote_pss(master);
+    for _ in 0..GIVE_UP_AFTER {
+        for _ in 0..BATCH {
+            let _ = get_rich(port);
+        }
+        let current = zygote_pss(master);
+        if current.abs_diff(previous) < SETTLED_KB {
+            return current;
+        }
+        previous = current;
+    }
+    previous
+}
+
 #[test]
 fn the_default_pool_does_not_grow_for_any_request_shape() {
     // This is the guarantee phrust actually ships. Every superglobal is
     // exercised: query string, POST body, cookies and a padded header, because
     // each takes a different path through PHP and an earlier fix that only
     // covered $_SERVER looked complete against plain requests.
-    const WARMUP: usize = 200;
     const SAMPLE: usize = 800;
     const MAX_GROWTH_KB: u64 = 512;
 
     let port = 18122;
     let mut server = start_pool(port, "1");
 
-    for _ in 0..WARMUP {
-        let _ = get_rich(port);
-    }
 
     // Measure the ZYGOTE, not the whole tree. At requests_per_child = 1
     // children fork and exit continuously, so the tree's total PSS at any
@@ -292,7 +319,7 @@ fn the_default_pool_does_not_grow_for_any_request_shape() {
     // an earlier version of this test pass alone and fail in the suite. The
     // zygote never serves a request, so anything accumulating in the server
     // rather than in a short-lived child shows up there, and nothing else does.
-    let before = zygote_pss(server.id());
+    let before = warm_until_stable(port, server.id());
     let processes_before = worker_pids_of(server.id()).len();
 
     for _ in 0..SAMPLE {

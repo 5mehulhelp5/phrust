@@ -38,6 +38,32 @@ The tests skip, rather than fail, when the application is absent.
 All four hold. Symfony's own defences work unchanged through phrust — which is
 the point: phrust must be invisible to the application.
 
+### Worker mode
+
+`symfony_worker.rs` runs the same application with the kernel booted once and
+shared by every request that child serves. The worker script is installed by the
+test itself, from `docs/fixtures/symfony/public/phrust-worker.php` — the same
+file the documentation tells operators to copy.
+
+```bash
+docker compose run --rm dev cargo test -p phrust --test symfony_worker -- --test-threads=1
+```
+
+| Property | How |
+|---|---|
+| The kernel is built once | One child, twelve requests. The worker script stamps a boot id and a request counter on every response; the boot id must not change and the counter must not restart. |
+| Session isolation survives a shared kernel | Two users, 25 interleaved requests each. Every response must carry the requesting user's identity and session id. This is the test that matters: the firewall and the token storage are no longer rebuilt per request, so if either kept the previous user, it shows here. |
+| Authorization survives a shared firewall | `alice` (ROLE_ADMIN) gets 200 on `/admin` and `bob` gets **403**, ten times alternating — an admin request immediately before a non-admin one is what catches a token that outlived its request. |
+
+All three hold, with one caveat worth stating plainly: they hold *because* the
+worker script calls `services_resetter`. That is the application's job under
+this model, not phrust's, and an application that forgets it will leak state
+between requests without phrust being able to tell.
+
+A note on writing these tests: a failed Symfony form login is also a 302 — back
+to the form — so asserting the status alone proves nothing. The helper checks
+where the redirect points.
+
 ### What running it found
 
 Two real bugs in phrust, neither visible from the fixtures:

@@ -56,6 +56,57 @@ realistic figure **~10×**, measured separately in
 [benchmarks](benchmarks.md). The point of the fixture is that the win scales
 with bootstrap cost, and that the mechanism does what it claims.
 
+## Symfony
+
+A working worker script is in
+[`docs/fixtures/symfony/public/phrust-worker.php`](fixtures/symfony/public/phrust-worker.php).
+Copy it into your application's `public/` and point phrust at it. Three things
+in it are Symfony-specific and none of them are obvious:
+
+**Require `autoload.php`, not `autoload_runtime.php`.** The runtime autoloader
+*runs* the application — that is exactly what `public/index.php` wants and what a
+worker must not have, because the worker owns the loop.
+
+**Reset the container yourself.** Symfony resets stateful services between
+requests only under Messenger; for HTTP it relies on the process dying, and it
+no longer does. `services_resetter` is public precisely so a long-running
+process can call it:
+
+```php
+$resetter = $kernel->getContainer()->get('services_resetter');
+// ... per request, after $kernel->terminate():
+$resetter->reset();
+```
+
+Skip it and anything tagged `kernel.reset` — the profiler, the token storage,
+the validator's context — carries into the next request.
+
+**Keep a copy of the environment.** phrust rebuilds the superglobals for every
+request, so whatever Dotenv wrote into `$_ENV`/`$_SERVER` is gone by the second
+one. An application resolving `%env(...)%` lazily would watch its configuration
+disappear mid-life. Snapshot `$_ENV` after `bootEnv()` and restore it inside the
+loop.
+
+### Measured
+
+Symfony 7.4, four workers each, `ab -n 500 -c 4`, both modes interleaved on the
+same box, warmed first:
+
+| | req/s | kernels built per 12 requests |
+|---|---|---|
+| worker (`APP_ENV=prod`) | **10,400 – 11,000** | 4 — one per child |
+| request-cycle (`APP_ENV=prod`) | 3,200 – 3,700 | 12 |
+| worker (`APP_ENV=dev`) | 8,200 – 8,800 | 4 |
+| request-cycle (`APP_ENV=dev`) | 3,000 – 3,150 | 12 |
+
+**About 3×** on a real application, against phrust's own php-fpm-equivalent mode.
+Reproduce with `bench/symfony-worker.sh`.
+
+That this is 3× and not the fixture's 3,000× is the honest shape of the result:
+the win is the bootstrap you stop paying, and Symfony's is milliseconds, not the
+quarter-second the synthetic fixture spends. Measure your own before assuming
+either number.
+
 ## What it asks of your application
 
 Everything the request touches survives it. That is the trade: phrust stops
