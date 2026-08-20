@@ -71,3 +71,34 @@ for c in crates/*/; do
   echo "$(basename $c): $(grep -rn unsafe $c/src/ | grep -v 'forbid(unsafe_code)' | wc -l)"
 done
 ```
+
+
+## Before making a performance claim
+
+Run the comparison, and run it against FrankenPHP:
+
+```bash
+cargo build --release
+bench/four-way.sh /work/apps/symfony /whoami
+bench/four-way.sh /work/apps/laravel /up
+```
+
+It measures phrust worker, phrust request-cycle, FrankenPHP worker and
+FrankenPHP classic together, on the same application and the same worker script,
+warming each until its throughput settles. The current numbers and what they mean
+are in [benchmarks](benchmarks.md).
+
+The point of running it every time is to find out whether phrust is faster, not
+to confirm that it is. It is currently behind FrankenPHP in worker mode, and a
+change that closes that gap is worth more than one that improves a number we
+already lead on.
+
+Two things the script checks that a throughput number alone would not:
+
+- **Both worker modes must actually be workers.** Distinct boot ids across twelve
+  requests must not exceed the worker count. If a server is rebuilding the
+  application per request, its throughput figure means nothing.
+- **Every server is warmed until it stops getting faster**, rather than for a
+  fixed number of requests. A fixed warmup was a guess, and it was wrong: Laravel
+  under phrust was still climbing after 300 requests each — 3.7k, then 10.6k,
+  then 14.1k — which would have been published as a loss it had not taken.

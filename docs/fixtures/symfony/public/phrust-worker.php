@@ -70,5 +70,14 @@ $handler = static function () use ($kernel, $resetter, $environment, $bootId, &$
     $resetter->reset();
 };
 
-while (phrust_handle_request($handler)) {
+// The loop function differs by server, the handler does not. FrankenPHP's
+// frankenphp_handle_request() has the same shape as phrust's, so this one script
+// runs unmodified on either — which is what makes bench/four-way.sh a comparison
+// of servers rather than of worker scripts. Delete the fallback if you do not
+// want it; nothing else depends on it.
+$loop = function_exists('phrust_handle_request')
+    ? 'phrust_handle_request'
+    : 'frankenphp_handle_request';
+
+while ($loop($handler)) {
 }
