@@ -78,6 +78,7 @@ done
 Run the comparison, and run it against FrankenPHP:
 
 ```bash
+bench/fetch-tools.sh          # once: frankenphp and oha, ~190MB, not committed
 cargo build --release
 bench/four-way.sh /work/apps/symfony /whoami
 bench/four-way.sh /work/apps/laravel /up
