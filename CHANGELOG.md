@@ -235,3 +235,34 @@ yet found. All of it is confined to `requests_per_child != 1`.
   the per-request superglobal rebuild, so Dotenv's values vanish and the
   container throws `EnvNotFoundException`. The adapter snapshots and restores
   them; documented as a general constraint.
+
+### Direct mode: bounded in wall-clock time, not just in length
+
+- A child in direct mode enforces **total-time** deadlines, which the previous
+  hardening pass did not. It set a 30-second read timeout, and a read timeout
+  bounds one `read()`: a client sending one byte just inside it resets it and
+  starts again. Sixteen kilobytes of request line at a byte every 29 seconds is
+  five days on one child, and four such connections were a four-child pool.
+  Two tests now drip-feed a request and assert the child is released early;
+  before the fix they measured the child held for the client's full drip and
+  released only by the *length* cap, as `414`/`431`.
+- Three separate budgets, because they are three different situations. An idle
+  kept-alive connection is dropped after **5 s** — a child is one interpreter,
+  so a parked browser costs a whole worker. A request head must arrive within
+  **10 s** of its first byte. A declared body gets **30 s + length ÷ 32 KiB/s**,
+  so a 32 MB upload over a slow link has about 17 minutes and is not mistaken
+  for an attack.
+- The deadline lives *below* the `BufReader`, in a `TimedStream` that every
+  refill passes through. Checking after `read_line` returns cannot work: it
+  loops on refills internally, so a drip-fed client never lets the check run.
+- A request that runs out of time after it began is answered `408`; one that
+  never said anything is closed quietly.
+- Fixed: `413`, `414`, `431`, `411` and `408` were all rendered with the reason
+  phrase "OK", because `reason()` had no arm for them. A refusal that reads
+  `413 OK` tells the client the opposite of what happened. A test now asserts
+  every status the parser can refuse with has a phrase.
+- Documented in [worker mode](docs/worker-mode.md#what-direct-mode-costs-you-and-the-bounds-on-it),
+  including the part the bounds do *not* fix: N hostile connections can still
+  occupy N children for 10 s at a time. That is a load problem rather than a
+  permanent denial of service, and it is why direct mode belongs behind
+  something that buffers connections.

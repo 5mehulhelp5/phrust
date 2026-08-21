@@ -240,6 +240,48 @@ document-root rules, serves static files without waking PHP, and refuses the sam
 paths. That is why the resolution logic lives in its own crate — the security
 boundary must not depend on which process answered.
 
+### What direct mode costs you, and the bounds on it
+
+Taking the master out of the request path gives up the thing the master was
+there for. The design spec argued the master must terminate HTTP precisely
+because "a keep-alive connection idle for 60 seconds pins an entire
+interpreter", and in direct mode nothing stands between a client and a child any
+more. **A connection a child is reading is a worker that is not serving anyone.**
+Concurrency equals child count, so the arithmetic is unforgiving: four children
+means four unhelpful connections are the whole pool.
+
+A per-read timeout does not fix this, and it is worth being precise about why,
+because it looks like it should. A read timeout bounds one `read()`. A client
+that sends one byte just inside it resets it and starts again — 16 KB of request
+line at one byte every 29 seconds is five days on one child. Slowloris is a
+total-time attack, so only a total-time bound ends it.
+
+The bounds a child now enforces, all of them wall-clock from the first byte:
+
+| bound | value | what it stops |
+|---|---|---|
+| idle keep-alive | 5 s | a parked browser holding a worker between requests |
+| request head | 10 s | a request line or header block fed a byte at a time |
+| body | 30 s + `length` ÷ 32 KiB/s | a declared body that is never delivered |
+| single read | 30 s | a client that connects and says nothing at all |
+
+The body gets its own allowance because a 32 MB upload over a slow link is slow
+for an honest reason; it gets about 17 minutes. A request that runs out of time
+after it began is answered `408`, so a genuinely slow client learns why rather
+than seeing a bare reset. One that never said anything is closed quietly.
+
+**This bounds the exposure; it does not remove it.** N hostile connections can
+still occupy N children for up to 10 seconds each, over and over. That is a load
+problem rather than a permanent denial of service, which is the difference
+between a server that recovers and one that does not — but it is not the same as
+being safe. Direct mode is for deployments behind something that buffers
+connections. If phrust is the only thing listening on a public address, either
+leave `direct = false` and let the master absorb slow clients, or put a reverse
+proxy in front of it.
+
+These bounds are pinned by tests in `crates/phrust-zygote/src/direct.rs`,
+including two that drip-feed a request and assert the child is released early.
+
 ## Choosing a model
 
 | | app rebuilt per request | needs from the application |

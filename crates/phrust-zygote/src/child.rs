@@ -48,7 +48,11 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
 
     // The connection outlives a single request (keep-alive), and the worker
     // script outlives every connection.
-    type Held = Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream, String)>;
+    type Held = Option<(
+        std::io::BufReader<crate::direct::TimedStream>,
+        std::net::TcpStream,
+        String,
+    )>;
     let held: Rc<RefCell<Held>> = Rc::new(RefCell::new(None));
     let alive = Rc::new(Cell::new(true));
     let served = Rc::new(Cell::new(0u32));
@@ -81,10 +85,11 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                             // would delay every one of them by 40ms.
                             let _ = stream.set_nodelay(true);
                             // A blocking child must not park forever on a client
-                            // that connects and says nothing.
-                            let _ = stream.set_read_timeout(Some(crate::direct::idle_timeout()));
+                            // that connects and says nothing, nor on one that
+                            // dribbles a request out forever. TimedStream owns
+                            // both bounds; see direct::Deadlines.
                             *incoming.borrow_mut() = Some((
-                                std::io::BufReader::new(stream),
+                                std::io::BufReader::new(crate::direct::TimedStream::new(stream)),
                                 writer,
                                 peer.ip().to_string(),
                             ));
@@ -99,7 +104,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                 let outcome = {
                     let mut borrowed = incoming.borrow_mut();
                     let (reader, _, _) = borrowed.as_mut().expect("just accepted");
-                    crate::direct::read_request(reader)
+                    crate::direct::read_request(reader, &crate::direct::Deadlines::default())
                 };
 
                 let request = match outcome {

@@ -20,6 +20,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{FromRawFd, IntoRawFd};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use phrust_routing::{Resolution, Routing, resolve};
 
@@ -33,6 +34,31 @@ mod limit {
     /// Longest a single read may block. A client that connects and then says
     /// nothing must not hold a child forever.
     pub const IDLE: Duration = Duration::from_secs(30);
+    /// Longest a child holds a kept-alive connection that is not asking for
+    /// anything. A child is one interpreter serving one request at a time, so
+    /// an idle connection is far more expensive here than to a threaded server:
+    /// it is a whole worker. Short enough that a parked browser frees the child,
+    /// long enough that a page's burst of requests reuses one connection.
+    pub const KEEPALIVE: Duration = Duration::from_secs(5);
+    /// Wall clock allowed for the request line and headers together, measured
+    /// from the first byte of the request.
+    ///
+    /// This is the bound [`IDLE`] cannot provide. A read timeout is per-read, so
+    /// a client dripping one byte just inside it resets it forever and parks the
+    /// child anyway — 16 KB of request line at one byte per 29 seconds is five
+    /// days. Slowloris is a total-time attack and only a total-time bound stops
+    /// it.
+    pub const HEAD: Duration = Duration::from_secs(10);
+    /// Fixed grace for a request body, before [`BODY_RATE`] is added.
+    pub const BODY_GRACE: Duration = Duration::from_secs(30);
+    /// Bytes per second a client must sustain over a body it declared.
+    ///
+    /// The body gets its own allowance rather than [`HEAD`], because a large
+    /// legitimate upload over a slow link is not an attack. A deadline of
+    /// `BODY_GRACE + length / BODY_RATE` is generous to a real client — a 32 MB
+    /// upload gets 17 minutes — while still bounded, which is the property that
+    /// matters.
+    pub const BODY_RATE: u64 = 32 * 1024;
     /// Largest request body accepted, from `Content-Length`. Larger is refused
     /// before a byte is allocated, so a fictional length cannot exhaust memory.
     pub const BODY: usize = 32 * 1024 * 1024;
@@ -44,9 +70,111 @@ mod limit {
     pub const REQUEST_LINE: u64 = 16 * 1024;
 }
 
-/// The idle timeout applied to a child's connections.
-pub(crate) fn idle_timeout() -> std::time::Duration {
-    limit::IDLE
+/// The wall-clock budgets one connection is read under.
+///
+/// Separated from [`limit`] so tests can drive the same code with millisecond
+/// budgets instead of waiting out the shipped ones.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Deadlines {
+    /// How long to wait for the first byte of a request before giving the child
+    /// back to the accept loop.
+    pub idle: Duration,
+    /// Wall clock for the request line and headers, from that first byte.
+    pub head: Duration,
+    /// Fixed part of the body allowance.
+    pub body_grace: Duration,
+    /// Bytes per second the client must sustain over a declared body.
+    pub body_rate: u64,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Self {
+            idle: limit::KEEPALIVE,
+            head: limit::HEAD,
+            body_grace: limit::BODY_GRACE,
+            body_rate: limit::BODY_RATE,
+        }
+    }
+}
+
+/// A `TcpStream` that stops yielding bytes once a wall-clock deadline passes.
+///
+/// The deadline has to live *below* the `BufReader`, not above it. `read_line`
+/// loops on refills internally, so a check after it returns never runs while a
+/// drip-feeding client keeps the loop fed. Every refill goes through this
+/// `read`, which is the only place the clock can actually be consulted.
+pub(crate) struct TimedStream {
+    stream: TcpStream,
+    /// When the current phase must be over. `None` disables the clock.
+    until: Option<Instant>,
+    /// The head budget, armed by the first byte to arrive.
+    head: Duration,
+    /// Whether this request has yielded any byte yet. Until it has, the idle
+    /// allowance applies and a timeout means "client went away", not "too slow".
+    saw_bytes: bool,
+}
+
+impl TimedStream {
+    /// Wraps `stream`. The clock is off until [`TimedStream::begin_request`].
+    pub(crate) fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            until: None,
+            head: limit::HEAD,
+            saw_bytes: false,
+        }
+    }
+
+    /// Starts the idle allowance for one request.
+    pub(crate) fn begin_request(&mut self, deadlines: &Deadlines) {
+        self.until = Some(Instant::now() + deadlines.idle);
+        self.head = deadlines.head;
+        self.saw_bytes = false;
+    }
+
+    /// Replaces the head budget with the allowance for a body of `length`.
+    pub(crate) fn begin_body(&mut self, length: usize, deadlines: &Deadlines) {
+        let rate = deadlines.body_rate.max(1);
+        let allowance =
+            deadlines.body_grace + Duration::from_secs_f64(length as f64 / rate as f64);
+        self.until = Some(Instant::now() + allowance);
+    }
+
+    /// Whether the request under way had started to arrive.
+    ///
+    /// A timeout before the first byte is an idle client and closes quietly; one
+    /// after it is a client that is too slow, and is told so.
+    pub(crate) fn saw_bytes(&self) -> bool {
+        self.saw_bytes
+    }
+}
+
+impl Read for TimedStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(until) = self.until {
+            let now = Instant::now();
+            let Some(remaining) = until.checked_duration_since(now) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "deadline exceeded",
+                ));
+            };
+            // Also cap the blocking read itself, so a client that says nothing
+            // at all cannot outlast the deadline by sitting inside one read.
+            let _ = self
+                .stream
+                .set_read_timeout(Some(remaining.min(limit::IDLE)));
+        }
+        let read = self.stream.read(buf)?;
+        if read > 0 && !self.saw_bytes {
+            self.saw_bytes = true;
+            // The request has begun; the idle allowance gives way to the head
+            // budget, which is what a slowloris actually has to beat.
+            self.until = Some(Instant::now() + self.head);
+        }
+        Ok(read)
+    }
 }
 
 /// How reading one request ended.
@@ -169,13 +297,18 @@ pub(crate) struct HttpRequest {
 /// length caps are applied here. A `Reject` means the stream is no longer
 /// trustworthy — the body may be half-read — so the caller must close after
 /// answering rather than keep the connection alive.
-pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
+pub(crate) fn read_request(
+    reader: &mut BufReader<TimedStream>,
+    deadlines: &Deadlines,
+) -> ReadOutcome {
+    reader.get_mut().begin_request(deadlines);
+
     // Request line, length-capped so a client cannot stream an endless URL.
     let mut line = String::new();
     match reader.take(limit::REQUEST_LINE).read_line(&mut line) {
         Ok(0) => return ReadOutcome::Disconnect,
         Ok(_) => {}
-        Err(_) => return ReadOutcome::Disconnect,
+        Err(_) => return ended(reader),
     }
     if !line.ends_with('\n') {
         // Filled the cap without a line ending: the request line is too long.
@@ -208,7 +341,7 @@ pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
         match reader.by_ref().take(limit::HEADER_LINE).read_line(&mut header) {
             Ok(0) => return ReadOutcome::Disconnect,
             Ok(_) => {}
-            Err(_) => return ReadOutcome::Disconnect,
+            Err(_) => return ended(reader),
         }
         if !header.ends_with('\n') {
             return ReadOutcome::Reject(431);
@@ -242,10 +375,14 @@ pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
             Err(_) => return ReadOutcome::Reject(400),
         },
     };
+    // The head is in. A body gets its own allowance, because a large upload
+    // over a slow link is slow for an honest reason and the head budget would
+    // cut it off.
+    reader.get_mut().begin_body(length, deadlines);
     let mut body = vec![0u8; length];
     if length > 0 && reader.read_exact(&mut body).is_err() {
         // Declared a body and did not deliver it: the stream is unusable.
-        return ReadOutcome::Disconnect;
+        return ended(reader);
     }
 
     let keep_alive = match headers
@@ -273,6 +410,19 @@ pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
         body,
         keep_alive,
     }))
+}
+
+/// How a read that failed part-way should be reported.
+///
+/// A connection that never said anything is an idle client and closes quietly.
+/// One that started a request and then stalled is told it ran out of time, so an
+/// honest slow client learns why rather than seeing a bare reset.
+fn ended(reader: &BufReader<TimedStream>) -> ReadOutcome {
+    if reader.get_ref().saw_bytes() {
+        ReadOutcome::Reject(408)
+    } else {
+        ReadOutcome::Disconnect
+    }
 }
 
 /// Writes a complete response.
@@ -316,6 +466,13 @@ fn reason(status: u16) -> &'static str {
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        // Every status the parser can refuse with needs a reason here, or the
+        // client is told "413 OK".
+        408 => "Request Timeout",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         _ => "OK",
     }
@@ -377,29 +534,79 @@ mod tests {
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
 
-    /// Feeds `raw` to the parser over a real socket pair and returns the outcome.
+    /// Budgets a well-behaved test client cannot trip, for the tests that are
+    /// about parsing rather than timing.
+    fn generous() -> Deadlines {
+        Deadlines {
+            idle: Duration::from_secs(5),
+            head: Duration::from_secs(5),
+            body_grace: Duration::from_secs(5),
+            body_rate: 1024 * 1024,
+        }
+    }
+
+    /// The same budgets, short enough to watch expire inside a test.
+    fn tight() -> Deadlines {
+        Deadlines {
+            idle: Duration::from_millis(250),
+            head: Duration::from_millis(400),
+            body_grace: Duration::from_millis(1000),
+            body_rate: 1024 * 1024,
+        }
+    }
+
+    /// Runs the parser against a client of the test's own design, over a real
+    /// loopback pair, and reports how long the parser was held.
     ///
-    /// A loopback pair rather than a Cursor, because the parser reads a
-    /// `BufReader<TcpStream>` and the limits interact with how a stream yields.
-    fn parse(raw: &[u8]) -> ReadOutcome {
+    /// A real socket rather than a Cursor, because every bound under test is
+    /// about how a stream yields over time, which a Cursor cannot express.
+    fn serve<C>(deadlines: Deadlines, client: C) -> (ReadOutcome, Duration)
+    where
+        C: FnOnce(TcpStream) + Send + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || client(TcpStream::connect(addr).unwrap()));
+        let (server, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        let outcome = read_request(&mut BufReader::new(TimedStream::new(server)), &deadlines);
+        let elapsed = started.elapsed();
+        sender.join().ok();
+        (outcome, elapsed)
+    }
+
+    /// Feeds `raw` to the parser in one go.
+    fn parse(raw: &[u8]) -> ReadOutcome {
         let raw = raw.to_vec();
-        let sender = std::thread::spawn(move || {
-            let mut client = TcpStream::connect(addr).unwrap();
+        serve(generous(), move |mut client| {
             client.write_all(&raw).unwrap();
             // Hold the connection open so a well-formed request is not cut short,
             // but shut down writes so the parser sees EOF if it reads past.
             client.shutdown(std::net::Shutdown::Write).ok();
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        });
-        let (server, _) = listener.accept().unwrap();
-        server
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        let outcome = read_request(&mut BufReader::new(server));
-        sender.join().ok();
-        outcome
+            std::thread::sleep(Duration::from_millis(50));
+        })
+        .0
+    }
+
+    /// Writes `opening`, then one byte every 50ms for two seconds.
+    ///
+    /// This is the slowloris shape, and the reason a per-read timeout cannot
+    /// stop it: every read returns promptly, so no read ever times out, and the
+    /// connection is held for as long as the client cares to keep dripping.
+    fn drip(opening: &'static [u8], byte: u8) -> impl FnOnce(TcpStream) + Send + 'static {
+        move |mut client| {
+            if client.write_all(opening).is_err() {
+                return;
+            }
+            let _ = client.flush();
+            for _ in 0..40 {
+                if client.write_all(&[byte]).is_err() {
+                    return;
+                }
+                let _ = client.flush();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     fn request(raw: &[u8]) -> HttpRequest {
@@ -496,5 +703,69 @@ mod tests {
     fn http_1_0_defaults_to_no_keep_alive() {
         let request = request(b"GET / HTTP/1.0\r\n\r\n");
         assert!(!request.keep_alive);
+    }
+
+    #[test]
+    fn a_drip_fed_request_line_hits_the_head_deadline() {
+        let (outcome, elapsed) = serve(tight(), drip(b"GET /", b'a'));
+        assert!(matches!(outcome, ReadOutcome::Reject(408)), "{}", label(&outcome));
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "the parser was held {elapsed:?}; the client dripped for 2s, so the \
+             head deadline did not end it"
+        );
+    }
+
+    #[test]
+    fn a_drip_fed_header_block_hits_the_head_deadline() {
+        let (outcome, elapsed) = serve(tight(), drip(b"GET / HTTP/1.1\r\nHost: a\r\n", b'X'));
+        assert!(matches!(outcome, ReadOutcome::Reject(408)), "{}", label(&outcome));
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "the parser was held {elapsed:?}; the head deadline did not end it"
+        );
+    }
+
+    #[test]
+    fn a_connection_that_asks_for_nothing_is_dropped_on_the_idle_allowance() {
+        // A parked keep-alive costs a whole interpreter here, not a thread, so
+        // the child must not sit on one.
+        let (outcome, elapsed) = serve(tight(), |client| {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(client);
+        });
+        assert!(matches!(outcome, ReadOutcome::Disconnect), "{}", label(&outcome));
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "the child was held {elapsed:?}, well past the 250ms idle allowance"
+        );
+    }
+
+    #[test]
+    fn a_body_may_take_longer_than_the_head_deadline() {
+        // The head budget is not a whole-request timeout. A large upload over a
+        // slow link is slow for an honest reason, and gets its own allowance.
+        let (outcome, _) = serve(tight(), |mut client| {
+            let _ = client.write_all(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\n\r\n");
+            let _ = client.flush();
+            // Past the 400ms head deadline, inside the 1000ms body grace.
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = client.write_all(b"hello");
+            let _ = client.flush();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        match outcome {
+            ReadOutcome::Request(request) => assert_eq!(request.body, b"hello"),
+            other => panic!("expected a request, got {}", label(&other)),
+        }
+    }
+
+    #[test]
+    fn every_status_the_parser_refuses_with_has_a_reason() {
+        // A refusal rendered as "413 OK" is worse than no refusal: it tells the
+        // client the opposite of what happened.
+        for status in [400, 408, 411, 413, 414, 431] {
+            assert_ne!(reason(status), "OK", "status {status} has no reason phrase");
+        }
     }
 }
