@@ -38,12 +38,41 @@ extra 73 points is the application heap itself, forked rather than rebuilt.
 Put the other way: **each additional warm child costs about 10 MB instead of
 83 MB.**
 
+### What this number is not
+
+**86.8% is a mechanism validation on a fixture, not a memory advantage over
+php-fpm.** The comparator above — independent PHP processes at 14% sharing — is
+the right shape for showing that `fork()` does what it claims, and the wrong one
+for deciding whether phrust saves anyone memory.
+
+On real Magento, measured in the same runs as the throughput numbers, php-fpm
+workers share **64.2%** on their own, because Magento's opcache segment is large
+and every worker maps it. Against that comparator the result is a tie:
+
+| | processes | Σ RSS | Σ PSS | sharing |
+|---|---|---|---|---|
+| nginx + php-fpm | 4 | 250 MB | **89 MB** | 64.2% |
+| phrust, warm zygote | 5 | 311 MB | **80 MB** | 74.3% |
+
+The fixture reaches 86.8% because its heap is pure PHP objects with no opcache
+contribution — precisely the part php-fpm cannot share, and precisely the part a
+real application has least of. Quote 86.8% only with 64.2% beside it; on its own
+it implies an advantage the Magento measurement does not support. See
+[benchmarks](../benchmarks.md).
+
 ### Against the kill criterion
 
 Spec §14.2 says that below 40% sharing, "the memory argument is false; stop and
 rethink". Measured 86.8%, with every child having served requests. The criterion
 is met with a wide margin, and `crates/phrust/tests/memory.rs` fails the build
 if it ever regresses below 40%.
+
+Passing it settles less than it looks. The criterion measures phrust's children
+against each other, with no competitor in the measurement at all — so it can
+confirm that copy-on-write works while saying nothing about whether it beats the
+alternative. The Magento table above is the comparison that would have decided
+"the memory argument is false", and it reads as a tie. The mechanism passed; the
+argument it was built to defend did not.
 
 ## What the measurement is careful about
 

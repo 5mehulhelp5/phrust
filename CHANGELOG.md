@@ -86,6 +86,11 @@ concurrent load fails exactly the two requests they were serving and no others.
 - For comparison, eight independent PHP processes booting the same application
   share 14% — libraries and opcache SHM only. Same apparent footprint
   (773 MB vs 772 MB Σ RSS), **6.5× the real cost** (669 MB vs 102 MB Σ PSS).
+- **This is a mechanism validation, not an advantage over php-fpm.** On real
+  Magento, fpm workers share 64.2% by themselves — Magento's opcache segment is
+  large and every worker maps it — and Σ PSS comes out a tie (89 MB fpm against
+  80 MB phrust). The fixture reaches 86.8% because its heap is pure PHP objects
+  with no opcache contribution. Quote it with 64.2% beside it or not at all.
 - Documented in [memory](docs/internals/memory.md), including what erodes
   sharing over a child's lifetime.
 

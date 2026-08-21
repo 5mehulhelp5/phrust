@@ -426,6 +426,13 @@ Spec §14.2's kill criterion was 40% sharing. Measured 86.8%, with every child
 having served traffic. See [memory](internals/memory.md) for why PSS is the only
 honest metric and what erodes sharing over time.
 
+**Read this next to the Magento measurement above, not on its own.** There,
+php-fpm workers share 64.2% without any help from `fork()`, and Σ PSS comes out
+a tie. This fixture reaches 86.8% because its heap is pure PHP objects with no
+opcache segment — the one part php-fpm cannot share. The number proves the
+mechanism works. It does not show a memory advantage over php-fpm, and quoting
+it without 64.2% beside it implies one.
+
 ### What this does NOT show
 
 Being explicit, because a 100× headline invites over-reading:
