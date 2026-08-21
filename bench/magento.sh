@@ -199,12 +199,29 @@ done
 
 # Same work, or the numbers compare nothing. A server that quietly returns a
 # short error page under load is faster at returning error pages.
+#
+# This ABORTS rather than reporting. A sibling script printed its sizes without
+# checking them, never got its server ready inside the timeout, and reported 1.2
+# million req/s for a Magento page — it was timing an error page. A benchmark
+# that cannot tell you it measured nothing will happily tell you anything.
+MIN_BYTES=${MIN_BYTES:-50000}
 echo "=== doing the same work? ==="
 for p in "${PORTS[@]}"; do
-  printf "  :%s  HTTP %s  %s bytes\n" "$p" \
-    "$(curl -s -m 60 -o /dev/null -w '%{http_code}' http://127.0.0.1:$p$REQ)" \
-    "$(curl -s -m 60 http://127.0.0.1:$p$REQ | wc -c)"
+  code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p$REQ")
+  bytes=$(curl -s -m 60 "http://127.0.0.1:$p$REQ" | wc -c)
+  printf "  :%s  HTTP %s  %s bytes\n" "$p" "$code" "$bytes"
+  if [ "$code" != 200 ] || [ "$bytes" -lt "$MIN_BYTES" ]; then
+    echo "  ABORT: :$p served HTTP $code / $bytes bytes, under the $MIN_BYTES floor."
+    echo "  Refusing to benchmark a server that is not doing the work."
+    exit 1
+  fi
 done
+sizes=$(for p in "${PORTS[@]}"; do curl -s -m 60 "http://127.0.0.1:$p$REQ" | wc -c; done | sort -u | wc -l)
+if [ "$sizes" -ne 1 ]; then
+  echo "  ABORT: the three servers returned different page sizes."
+  echo "  They are not doing the same work, so the comparison means nothing."
+  exit 1
+fi
 
 echo "=== same ini? ==="
 for p in "${PORTS[@]}"; do

@@ -793,3 +793,30 @@ with a `Resetter` and calls `_resetState()` between requests.
 Recorded here rather than left in a branch because the previous conclusion —
 that this needed Magento itself to change — was wrong, and the correction is
 worth more than the experiment.
+
+### A third lesson about instruments: a harness that cannot fail
+
+`ab` being the bottleneck, and thermal drift, were both caught because the
+numbers looked wrong. This one looked wrong in the other direction, which is
+more dangerous.
+
+A first version of `bench/frankenphp-ini-bisect.sh` waited up to 120 seconds for
+Magento to become ready, gave up silently, and measured whatever the server was
+returning. It reported **1.2 million req/s** for a Magento homepage, identically
+across all four ini variants. It was timing an error page.
+
+The tell was that all four variants agreed to four significant figures — a
+result with no variance is a result with no measurement in it. Had the numbers
+been merely *implausible* rather than absurd, or had the variants differed a
+little, it would have been quotable.
+
+So both Magento harnesses now **abort** rather than report:
+
+- every server must return HTTP 200 and a page of at least 50,000 bytes (the
+  homepage is ~108,000) before any measurement is taken;
+- in the three-way, all three must return the *same* size as each other.
+
+Printing the sizes and trusting a human to read them is not a guard. The
+three-way's own size check was print-only until this happened; its numbers
+survive because the sizes were in fact identical in every run, but that was
+luck rather than design.
