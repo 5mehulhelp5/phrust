@@ -23,6 +23,43 @@ use std::path::Path;
 
 use phrust_routing::{Resolution, Routing, resolve};
 
+/// Ceilings for the request parser.
+///
+/// A child is a single blocking thread, so a request that never finishes parks
+/// that child for good. These bounds turn "hostile or broken client" into a
+/// closed connection instead of a hung or dead worker.
+mod limit {
+    use std::time::Duration;
+    /// Longest a single read may block. A client that connects and then says
+    /// nothing must not hold a child forever.
+    pub const IDLE: Duration = Duration::from_secs(30);
+    /// Largest request body accepted, from `Content-Length`. Larger is refused
+    /// before a byte is allocated, so a fictional length cannot exhaust memory.
+    pub const BODY: usize = 32 * 1024 * 1024;
+    /// Largest single header line.
+    pub const HEADER_LINE: u64 = 16 * 1024;
+    /// Most header lines in one request.
+    pub const HEADERS: usize = 200;
+    /// Largest request line (`GET ...long-url... HTTP/1.1`).
+    pub const REQUEST_LINE: u64 = 16 * 1024;
+}
+
+/// The idle timeout applied to a child's connections.
+pub(crate) fn idle_timeout() -> std::time::Duration {
+    limit::IDLE
+}
+
+/// How reading one request ended.
+pub(crate) enum ReadOutcome {
+    /// A complete request.
+    Request(Box<HttpRequest>),
+    /// The client is finished, or the connection failed; drop it silently.
+    Disconnect,
+    /// The request was malformed or over a limit. Answer `status`, then close —
+    /// keep-alive cannot continue on a stream we could not fully parse.
+    Reject(u16),
+}
+
 /// Binds `addr` with `SO_REUSEPORT`, so every child can bind the same one.
 ///
 /// `SO_REUSEPORT` is what makes this work at all: without it the second child
@@ -126,57 +163,101 @@ pub(crate) struct HttpRequest {
     pub keep_alive: bool,
 }
 
-/// Reads one request. `None` means the peer is finished or unintelligible.
-pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<HttpRequest> {
+/// Reads one request, enforcing [`limit`].
+///
+/// The idle timeout is applied by the caller on the underlying stream; the
+/// length caps are applied here. A `Reject` means the stream is no longer
+/// trustworthy — the body may be half-read — so the caller must close after
+/// answering rather than keep the connection alive.
+pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
+    // Request line, length-capped so a client cannot stream an endless URL.
     let mut line = String::new();
-    if reader.read_line(&mut line).ok()? == 0 {
-        return None;
+    match reader.take(limit::REQUEST_LINE).read_line(&mut line) {
+        Ok(0) => return ReadOutcome::Disconnect,
+        Ok(_) => {}
+        Err(_) => return ReadOutcome::Disconnect,
     }
+    if !line.ends_with('\n') {
+        // Filled the cap without a line ending: the request line is too long.
+        return ReadOutcome::Reject(414);
+    }
+
     let mut parts = line.trim_end().split(' ');
-    let method = parts.next()?.to_owned();
-    let target = parts.next()?.to_owned();
-    let version = parts.next().unwrap_or("HTTP/1.1").to_owned();
-    if method.is_empty() || target.is_empty() {
-        return None;
+    let (method, target) = match (parts.next(), parts.next()) {
+        (Some(m), Some(t)) if !m.is_empty() && !t.is_empty() => (m.to_owned(), t.to_owned()),
+        _ => return ReadOutcome::Reject(400),
+    };
+    let version = parts.next().unwrap_or("HTTP/1.1").trim().to_owned();
+    // A request target is a single token beginning with '/', '*', or a scheme.
+    // Rejecting anything else stops a line that merely happens to have three
+    // words ("not a request") from being read as a request.
+    if !(target.starts_with('/') || target == "*" || target.contains("://")) {
+        return ReadOutcome::Reject(400);
+    }
+    // The version, if any real client sent one, is HTTP/x.y.
+    if !(version.is_empty() || version.starts_with("HTTP/")) {
+        return ReadOutcome::Reject(400);
     }
 
     let mut headers = Vec::new();
     loop {
+        if headers.len() >= limit::HEADERS {
+            return ReadOutcome::Reject(431);
+        }
         let mut header = String::new();
-        if reader.read_line(&mut header).ok()? == 0 {
-            return None;
+        match reader.by_ref().take(limit::HEADER_LINE).read_line(&mut header) {
+            Ok(0) => return ReadOutcome::Disconnect,
+            Ok(_) => {}
+            Err(_) => return ReadOutcome::Disconnect,
+        }
+        if !header.ends_with('\n') {
+            return ReadOutcome::Reject(431);
         }
         let header = header.trim_end();
         if header.is_empty() {
             break;
         }
-        // A header without a colon is malformed; skipping it rather than
-        // guessing keeps anything downstream from seeing a header phrust
-        // invented.
         if let Some((name, value)) = header.split_once(':') {
             headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
         }
+        // A header without a colon is skipped rather than guessed at, so nothing
+        // downstream sees a header phrust invented.
     }
 
-    let length: usize = headers
+    // Chunked bodies are not decoded. Accepting the request while leaving the
+    // chunk framing on the socket would let the next "request" be read out of
+    // this one's body — the request-smuggling shape. Refuse instead.
+    if headers
         .iter()
-        .find(|(name, _)| name == "content-length")
-        .and_then(|(_, value)| value.parse().ok())
-        .unwrap_or(0);
+        .any(|(name, value)| name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked"))
+    {
+        return ReadOutcome::Reject(411);
+    }
+
+    let length = match headers.iter().find(|(name, _)| name == "content-length") {
+        None => 0,
+        Some((_, value)) => match value.parse::<usize>() {
+            Ok(n) if n <= limit::BODY => n,
+            Ok(_) => return ReadOutcome::Reject(413),
+            Err(_) => return ReadOutcome::Reject(400),
+        },
+    };
     let mut body = vec![0u8; length];
     if length > 0 && reader.read_exact(&mut body).is_err() {
-        return None;
+        // Declared a body and did not deliver it: the stream is unusable.
+        return ReadOutcome::Disconnect;
     }
 
-    let connection = headers
+    let keep_alive = match headers
         .iter()
         .find(|(name, _)| name == "connection")
-        .map(|(_, value)| value.to_ascii_lowercase());
-    let keep_alive = match connection.as_deref() {
+        .map(|(_, value)| value.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("close") => false,
         Some("keep-alive") => true,
         // HTTP/1.1 keeps the connection open unless told otherwise; 1.0 does not.
-        _ => version.trim() != "HTTP/1.0",
+        _ => version != "HTTP/1.0",
     };
 
     let (path, query) = match target.split_once('?') {
@@ -184,14 +265,14 @@ pub(crate) fn read_request(reader: &mut BufReader<TcpStream>) -> Option<HttpRequ
         None => (target, String::new()),
     };
 
-    Some(HttpRequest {
+    ReadOutcome::Request(Box::new(HttpRequest {
         method,
         path,
         query,
         headers,
         body,
         keep_alive,
-    })
+    }))
 }
 
 /// Writes a complete response.
@@ -287,5 +368,133 @@ pub(crate) fn serve_without_php(
             let _ = write_response(stream, 404, &[], b"Not Found\n", request.keep_alive);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+
+    /// Feeds `raw` to the parser over a real socket pair and returns the outcome.
+    ///
+    /// A loopback pair rather than a Cursor, because the parser reads a
+    /// `BufReader<TcpStream>` and the limits interact with how a stream yields.
+    fn parse(raw: &[u8]) -> ReadOutcome {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let raw = raw.to_vec();
+        let sender = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client.write_all(&raw).unwrap();
+            // Hold the connection open so a well-formed request is not cut short,
+            // but shut down writes so the parser sees EOF if it reads past.
+            client.shutdown(std::net::Shutdown::Write).ok();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        });
+        let (server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let outcome = read_request(&mut BufReader::new(server));
+        sender.join().ok();
+        outcome
+    }
+
+    fn request(raw: &[u8]) -> HttpRequest {
+        match parse(raw) {
+            ReadOutcome::Request(request) => *request,
+            other => panic!("expected a request, got {}", label(&other)),
+        }
+    }
+
+    fn label(outcome: &ReadOutcome) -> String {
+        match outcome {
+            ReadOutcome::Request(_) => "Request".into(),
+            ReadOutcome::Disconnect => "Disconnect".into(),
+            ReadOutcome::Reject(status) => format!("Reject({status})"),
+        }
+    }
+
+    #[test]
+    fn a_plain_get_parses() {
+        let request = request(b"GET /page?x=1 HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/page");
+        assert_eq!(request.query, "x=1");
+        assert!(request.keep_alive, "HTTP/1.1 defaults to keep-alive");
+    }
+
+    #[test]
+    fn a_post_body_is_read_to_its_declared_length() {
+        let request = request(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
+        assert_eq!(request.body, b"hello");
+    }
+
+    #[test]
+    fn a_body_larger_than_the_cap_is_refused_before_allocation() {
+        // The number is fictional; the point is that a huge Content-Length is
+        // rejected on the header, never turned into an allocation.
+        let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length: 999999999999\r\n\r\n");
+        assert!(matches!(outcome, ReadOutcome::Reject(413)), "{}", label(&outcome));
+    }
+
+    #[test]
+    fn a_chunked_body_is_refused_rather_than_desynced() {
+        // Decoding is not implemented; accepting it would leave chunk framing on
+        // the socket to be read as the next request. That is request smuggling.
+        let outcome = parse(b"POST /f HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        assert!(matches!(outcome, ReadOutcome::Reject(411)), "{}", label(&outcome));
+    }
+
+    #[test]
+    fn too_many_headers_are_refused() {
+        let mut raw = b"GET / HTTP/1.1\r\n".to_vec();
+        for i in 0..(limit::HEADERS + 5) {
+            raw.extend_from_slice(format!("X-H-{i}: v\r\n").as_bytes());
+        }
+        raw.extend_from_slice(b"\r\n");
+        assert!(matches!(parse(&raw), ReadOutcome::Reject(431)));
+    }
+
+    #[test]
+    fn an_over_long_header_line_is_refused() {
+        let mut raw = b"GET / HTTP/1.1\r\nX-Big: ".to_vec();
+        raw.extend(std::iter::repeat_n(b'a', (limit::HEADER_LINE as usize) + 10));
+        raw.extend_from_slice(b"\r\n\r\n");
+        assert!(matches!(parse(&raw), ReadOutcome::Reject(431)));
+    }
+
+    #[test]
+    fn an_over_long_request_line_is_refused() {
+        let mut raw = b"GET /".to_vec();
+        raw.extend(std::iter::repeat_n(b'a', (limit::REQUEST_LINE as usize) + 10));
+        raw.extend_from_slice(b" HTTP/1.1\r\n\r\n");
+        assert!(matches!(parse(&raw), ReadOutcome::Reject(414)));
+    }
+
+    #[test]
+    fn a_garbage_request_line_is_rejected_not_disconnected() {
+        // A client that says something, but not a request, gets a 400 — distinct
+        // from one that says nothing and is dropped.
+        assert!(matches!(parse(b"not a request\r\n\r\n"), ReadOutcome::Reject(400)));
+    }
+
+    #[test]
+    fn an_empty_connection_is_a_disconnect() {
+        assert!(matches!(parse(b""), ReadOutcome::Disconnect));
+    }
+
+    #[test]
+    fn connection_close_is_honoured() {
+        let request = request(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
+        assert!(!request.keep_alive);
+    }
+
+    #[test]
+    fn http_1_0_defaults_to_no_keep_alive() {
+        let request = request(b"GET / HTTP/1.0\r\n\r\n");
+        assert!(!request.keep_alive);
     }
 }

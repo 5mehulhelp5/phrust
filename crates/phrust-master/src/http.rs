@@ -119,7 +119,26 @@ async fn handle(
         })
         .collect();
 
-    let body = match request.into_body().collect().await {
+    // Cap the buffered body so a client cannot stream unbounded data into the
+    // master's memory. A declared Content-Length over the cap is refused before
+    // reading; an undeclared body is truncated at the same ceiling.
+    const MAX_BODY: u64 = 32 * 1024 * 1024;
+    if let Some(len) = request
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        && len > MAX_BODY
+    {
+        return Ok(Response::builder()
+            .status(StatusCode::PAYLOAD_TOO_LARGE)
+            .body(Full::new(Bytes::from_static(b"413 Payload Too Large")))
+            .expect("response is well formed"));
+    }
+    let body = match http_body_util::Limited::new(request.into_body(), MAX_BODY as usize)
+        .collect()
+        .await
+    {
         Ok(collected) => collected.to_bytes().to_vec(),
         Err(_) => Vec::new(),
     };
@@ -143,9 +162,18 @@ async fn handle(
             for (name, value) in &php_response.headers {
                 builder = builder.header(name, value);
             }
-            Ok(builder
-                .body(Full::new(Bytes::from(php_response.body)))
-                .expect("response is well formed"))
+            // A header value hyper rejects must not panic the whole connection
+            // task: fall back to a 502 the way a dispatch failure does.
+            match builder.body(Full::new(Bytes::from(php_response.body))) {
+                Ok(response) => Ok(response),
+                Err(error) => {
+                    tracing::error!(%error, "PHP produced a header the server cannot send");
+                    Ok(Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(Full::new(Bytes::from_static(b"502 Bad Gateway")))
+                        .expect("response is well formed"))
+                }
+            }
         }
         Err(error) => {
             tracing::error!(%error, "dispatch failed");

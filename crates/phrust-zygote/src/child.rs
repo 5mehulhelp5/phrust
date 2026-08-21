@@ -48,7 +48,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
 
     // The connection outlives a single request (keep-alive), and the worker
     // script outlives every connection.
-    type Held = Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream)>;
+    type Held = Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream, String)>;
     let held: Rc<RefCell<Held>> = Rc::new(RefCell::new(None));
     let alive = Rc::new(Cell::new(true));
     let served = Rc::new(Cell::new(0u32));
@@ -75,13 +75,19 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
 
                 if incoming.borrow().is_none() {
                     match listener.accept() {
-                        Ok((stream, _)) => {
+                        Ok((stream, peer)) => {
                             let Ok(writer) = stream.try_clone() else { continue };
                             // Small responses are the common case and Nagle
                             // would delay every one of them by 40ms.
                             let _ = stream.set_nodelay(true);
-                            *incoming.borrow_mut() =
-                                Some((std::io::BufReader::new(stream), writer));
+                            // A blocking child must not park forever on a client
+                            // that connects and says nothing.
+                            let _ = stream.set_read_timeout(Some(crate::direct::idle_timeout()));
+                            *incoming.borrow_mut() = Some((
+                                std::io::BufReader::new(stream),
+                                writer,
+                                peer.ip().to_string(),
+                            ));
                         }
                         Err(error) => {
                             eprintln!("phrust child: accept failed: {error}");
@@ -90,22 +96,41 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                     }
                 }
 
-                let request = {
+                let outcome = {
                     let mut borrowed = incoming.borrow_mut();
-                    let (reader, _) = borrowed.as_mut().expect("just accepted");
+                    let (reader, _, _) = borrowed.as_mut().expect("just accepted");
                     crate::direct::read_request(reader)
                 };
 
-                let Some(request) = request else {
-                    *incoming.borrow_mut() = None;
-                    continue;
+                let request = match outcome {
+                    crate::direct::ReadOutcome::Request(request) => *request,
+                    crate::direct::ReadOutcome::Disconnect => {
+                        *incoming.borrow_mut() = None;
+                        continue;
+                    }
+                    crate::direct::ReadOutcome::Reject(status) => {
+                        // Answer the error, then close: a stream we could not
+                        // fully parse cannot safely carry another request.
+                        if let Some((_, writer, _)) = incoming.borrow_mut().as_mut() {
+                            let _ = crate::direct::write_response(
+                                writer, status, &[], b"", false,
+                            );
+                        }
+                        *incoming.borrow_mut() = None;
+                        continue;
+                    }
                 };
+                let remote_addr = incoming
+                    .borrow()
+                    .as_ref()
+                    .map(|(_, _, peer)| peer.clone())
+                    .unwrap_or_default();
                 keep.set(request.keep_alive);
 
                 // Static files and refusals never reach PHP.
                 let resolved = {
                     let mut borrowed = incoming.borrow_mut();
-                    let (_, writer) = borrowed.as_mut().expect("connection is held");
+                    let (_, writer, _) = borrowed.as_mut().expect("connection is held");
                     crate::direct::serve_without_php(
                         writer,
                         docroot.as_deref(),
@@ -136,7 +161,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                                 query: request.query,
                                 headers: request.headers,
                                 body: request.body,
-                                remote_addr: String::new(),
+                                remote_addr,
                                 script_name: String::new(),
                                 path_info: String::new(),
                             };
@@ -154,7 +179,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                     query: rewritten_query.unwrap_or(request.query),
                     headers: request.headers,
                     body: request.body,
-                    remote_addr: String::new(),
+                    remote_addr,
                     script_name,
                     path_info,
                 };
@@ -163,7 +188,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
         },
         move |parts| {
             let mut borrowed = outgoing.borrow_mut();
-            let Some((_, writer)) = borrowed.as_mut() else {
+            let Some((_, writer, _)) = borrowed.as_mut() else {
                 return;
             };
             let keep_alive = keep_out.get();

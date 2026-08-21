@@ -121,10 +121,13 @@ fn resolve_fallback(docroot: &Path, request_path: &str, fallback: &Fallback) -> 
         path: script,
         script_name: format!("/{}", fallback.script),
         path_info: String::new(),
+        // `rest` is the already-percent-encoded URL tail; static.php's
+        // $_GET[resource] decodes it once, so it must be passed through exactly
+        // as received. Re-encoding here would double-escape (a%20b -> a%2520b).
         query: fallback
             .query
             .as_ref()
-            .map(|name| format!("{name}={}", encode_query_value(rest))),
+            .map(|name| format!("{name}={rest}")),
     })
 }
 
@@ -134,23 +137,6 @@ fn strip_version_segment(path: &str) -> &str {
         .and_then(|rest| rest.split_once('/'))
         .map(|(_, rest)| rest)
         .unwrap_or(path)
-}
-
-/// Percent-encodes a value so it survives being a query parameter.
-///
-/// The path can contain anything a filename can, and an unescaped `&` would
-/// split it into two parameters.
-fn encode_query_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 /// Percent-decodes a path, returning `None` if it is not valid UTF-8.

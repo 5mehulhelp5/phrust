@@ -579,3 +579,82 @@ fn direct_mode_keeps_a_connection_alive_across_requests() {
         "requests on one connection must be consecutive: {body:?}"
     );
 }
+
+#[test]
+fn direct_mode_gives_php_the_peer_address_and_the_post_body() {
+    // Two things the hardened parser must carry through to the application:
+    // REMOTE_ADDR (used for rate limiting and logging) and a POST body. The
+    // fixture echoes both.
+    let port = 18192;
+    let mut server = start_direct(port, "1");
+
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "--max-time",
+            "20",
+            "-d",
+            "name=value&x=1",
+            &format!("http://127.0.0.1:{port}/index.php"),
+        ])
+        .output()
+        .expect("curl");
+    let body = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    let remote = body
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("remote="))
+        .unwrap_or("MISSING");
+    assert_eq!(remote, "127.0.0.1", "REMOTE_ADDR was not carried through: {body:?}");
+
+    let len = body
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("len="))
+        .unwrap_or("MISSING");
+    assert_eq!(len, "14", "the POST body was not delivered intact: {body:?}");
+}
+
+#[test]
+fn direct_mode_rejects_an_oversized_body_without_dying() {
+    // A fictional Content-Length must be refused, and — the point — the child
+    // must still serve the next request. A crash here would be a one-request
+    // denial of service.
+    let port = 18193;
+    let mut server = start_direct(port, "1");
+
+    let refused = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--max-time",
+            "20",
+            "-H",
+            "Content-Length: 999999999999",
+            "-X",
+            "POST",
+            "--data-binary",
+            "x",
+            &format!("http://127.0.0.1:{port}/index.php"),
+        ])
+        .output()
+        .expect("curl");
+    let code = String::from_utf8_lossy(&refused.stdout).trim().to_owned();
+
+    // The child is still alive and serving.
+    let after = fetch(port, "/index.php");
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(code, "413", "an oversized body must be refused with 413, got {code}");
+    assert!(
+        after.contains("boot="),
+        "the child died on a hostile request instead of refusing it: {after:?}"
+    );
+}
