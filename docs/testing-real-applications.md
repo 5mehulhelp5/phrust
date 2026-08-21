@@ -247,6 +247,17 @@ about 3,700 of them at ~21 kB each:
 `validate_timestamps=0` removes a `stat()` per file per request and means code
 changes need a restart, which is what production wants.
 
+**Tracing JIT is on**, measured rather than assumed: eight rounds interleaved
+and rotated against an otherwise identical instance, JIT ahead in **all eight**,
++6.2% mean (129.7 to 137.7 req/s). Magento does not officially recommend JIT and
+the buffer barely fills — 0.78 MB of 64 MB, Magento being dynamic-dispatch and
+I/O heavy — but it never lost a round. Turn it off first when chasing a segfault.
+
+One trap, which cost a cycle here: **`php.ini` comments are `;`, not `#`.** A
+`#` line invalidates the rest of the block, so every directive after it is
+silently ignored while the server starts perfectly happily and reports the
+defaults. phrust now warns about any line PHP will not accept as a directive.
+
 **Two well-known performance modules** were installed and verified:
 
 - `creatuity/magento2-interceptors` compiles interceptors so plugins are called

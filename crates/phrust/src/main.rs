@@ -313,6 +313,14 @@ fn serve(settings: Config) {
         "--requests-per-child".into(),
         requests_per_child.to_string().into(),
     ];
+    for line in config::suspect_ini_lines(&settings.php.ini) {
+        tracing::warn!(
+            line = %line,
+            "php.ini line is not a directive PHP will accept. Its comment \
+             character is ';', not '#'; a line PHP cannot parse invalidates the \
+             rest of the block, so directives after it are silently ignored"
+        );
+    }
     if !settings.php.ini.is_empty() {
         args.push("--ini".into());
         args.push(settings.php.ini.clone().into());

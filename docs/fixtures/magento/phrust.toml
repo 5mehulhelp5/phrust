@@ -13,12 +13,24 @@ index   = "index.php"
 # broader traffic would exceed it and the cache would be thrown away wholesale.
 # validate_timestamps=0 removes a stat() per file per request, which is correct
 # in production and means code changes need a restart.
+# Tracing JIT is on because it was measured on this install rather than assumed:
+# eight rounds interleaved and rotated against an otherwise identical instance,
+# JIT ahead in all eight, +6.2% mean (129.7 -> 137.7 req/s on the homepage).
+# Magento does not officially recommend it and the buffer barely fills — 0.78MB
+# of 64MB, Magento being dynamic-dispatch and I/O heavy — but it never lost a
+# round. Turn it off first if you are chasing a segfault.
+#
+# NOTE: these are PHP ini directives, so comments inside the string below must
+# use ";" — a "#" comment silently invalidates the rest of the block and the
+# directives after it are never applied.
 ini = """
 opcache.memory_consumption=512
 opcache.max_accelerated_files=60000
 opcache.validate_timestamps=0
 opcache.save_comments=1
 opcache.interned_strings_buffer=32
+opcache.jit_buffer_size=64M
+opcache.jit=tracing
 """
 
 [pool]

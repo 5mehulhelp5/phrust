@@ -158,6 +158,35 @@ impl Default for Routing {
         }
     }
 }
+/// Lines in `php.ini` that PHP will not understand.
+///
+/// PHP's ini format takes `key = value` and `;` comments. A `#` comment — the
+/// habit every other config format teaches — is not a comment here: it
+/// invalidates the rest of the block, and every directive after it is silently
+/// dropped. That failure is invisible, because the server starts fine and
+/// simply runs with different settings than the file appears to ask for.
+pub fn suspect_ini_lines(ini: &str) -> Vec<String> {
+    ini.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(';'))
+        .filter(|line| {
+            // A directive is `name = value`, where the name is what PHP accepts
+            // for one: letters, digits, dots and underscores.
+            match line.split_once('=') {
+                None => true,
+                Some((name, _)) => {
+                    let name = name.trim();
+                    name.is_empty()
+                        || !name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                }
+            }
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Default for Pool {
     fn default() -> Self {
         Self {
@@ -349,5 +378,35 @@ mod tests {
         let error = Config::parse("[php]\ndocroot = \"/a\"\nhandler = \"/a/i.php\"\n")
             .expect_err("must be refused");
         assert!(error.contains("not both"), "{error}");
+    }
+
+    #[test]
+    fn a_hash_comment_in_php_ini_is_reported() {
+        // This cost an afternoon: opcache.jit sat after a "#" comment and was
+        // never applied, while the server started happily and reported the
+        // default. PHP's ini comment character is ";".
+        let ini = "opcache.memory_consumption=512\n\
+                   # tracing JIT, measured\n\
+                   opcache.jit=tracing\n";
+        let suspect = suspect_ini_lines(ini);
+        assert_eq!(suspect, vec!["# tracing JIT, measured".to_owned()]);
+    }
+
+    #[test]
+    fn well_formed_ini_is_not_reported() {
+        let ini = "; a comment\n\
+                   opcache.jit = tracing\n\
+                   opcache.jit_buffer_size=64M\n\
+                   \n\
+                   auto_globals_jit=0\n";
+        assert!(suspect_ini_lines(ini).is_empty(), "{:?}", suspect_ini_lines(ini));
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_directive_at_all_is_reported() {
+        assert_eq!(
+            suspect_ini_lines("just some words\n"),
+            vec!["just some words".to_owned()]
+        );
     }
 }
