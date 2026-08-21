@@ -733,19 +733,38 @@ That is the honest headline, and it is a smaller claim than the one it replaces.
 What a Magento shop gains by moving from nginx + php-fpm to phrust is one binary
 instead of three services, not requests per second.
 
-### Identical configuration is not the same as equal treatment
+### The ini does not explain FrankenPHP's number — a claim withdrawn
 
-Pinning the shared ini made **FrankenPHP slower**: 73 req/s on the tuned ini
-against 90 on its own bundled one (opcache 128 MB, `validate_timestamps=1`),
-reproducible across runs. Its bundled PHP also reports `jit=off` no matter what
-the ini asks for, so leaving JIT on gives phrust and php-fpm something FrankenPHP
-cannot have — `JIT=disable` is therefore the fair setting and the table above
-uses it.
+An earlier revision of this section said pinning the shared ini made FrankenPHP
+slower — 73 req/s tuned against 90 on its own bundled one — and called it
+reproducible. **That claim is withdrawn.** It was based on two three-way runs
+against one control run, never on a controlled test.
 
-Which directive costs FrankenPHP is not yet known; `FP_INI=native` in the script
-is the control that demonstrates the effect. Until it is understood, "same ini"
-cannot be assumed to mean "fair", and this page should not present a
-FrankenPHP number without saying which ini produced it.
+`bench/frankenphp-ini-bisect.sh` runs the controlled test: FrankenPHP alone, one
+directive changed at a time, each variant verified to be serving the real
+108,448-byte page.
+
+| | native | tuned | `validate_timestamps=1` | no JIT buffer | opcache 128 MB |
+|---|---|---|---|---|---|
+| round 1 | 107.9 | 108.0 | 101.5 | 108.0 | 109.9 |
+| round 2 | 101.4 | 110.6 | 102.6 | 105.7 | 100.0 |
+
+**No directive accounts for anything.** The spread between variants is no larger
+than the spread within one variant across rounds. Opcache sizing,
+`validate_timestamps` and the JIT buffer are all irrelevant here.
+
+What that leaves genuinely unexplained is the *level*: FrankenPHP measures ~105
+req/s alone and 73–90 inside `bench/magento.sh`, where three servers are resident
+at once even though only one is under load at a time. That is an environment
+effect — three Magento instances each holding a 512 MB opcache is a different
+machine from one — and it applies to whichever server is being measured, so it
+does not disturb the phrust-against-php-fpm comparison, which is made within a
+single run. It does mean **no absolute number on this page transfers between
+harnesses**, only the ratios inside one.
+
+FrankenPHP's bundled PHP does report `jit=off` regardless of what the ini asks,
+so leaving JIT on would give phrust and php-fpm something FrankenPHP cannot have.
+`JIT=disable` remains the fair setting and the table above uses it.
 
 ### A compatibility gap the probe found
 
@@ -800,15 +819,27 @@ worth more than the experiment.
 numbers looked wrong. This one looked wrong in the other direction, which is
 more dangerous.
 
-A first version of `bench/frankenphp-ini-bisect.sh` waited up to 120 seconds for
-Magento to become ready, gave up silently, and measured whatever the server was
-returning. It reported **1.2 million req/s** for a Magento homepage, identically
-across all four ini variants. It was timing an error page.
+A first version of `bench/frankenphp-ini-bisect.sh` reported **1.2 million req/s**
+for a Magento homepage, identically across all four ini variants.
+
+The cause turned out to be one line. It wrote the Caddyfile with
+
+```
+frankenphp { num_threads 4 }
+```
+
+on a single line, which Caddy rejects — *"Unexpected next token after '{' on
+same line"*. FrankenPHP never started, and `oha` against a closed port counts
+failed connections as requests. The script had been measuring the speed of
+`ECONNREFUSED`. `bench/magento.sh` writes the same block across three lines,
+which is the only reason it works there.
 
 The tell was that all four variants agreed to four significant figures — a
 result with no variance is a result with no measurement in it. Had the numbers
 been merely *implausible* rather than absurd, or had the variants differed a
-little, it would have been quotable.
+little, it would have been quotable. Note also that the first symptom pointed at
+the wrong culprit: the obvious reading was "the readiness timeout is too short",
+and lengthening it would have produced the same nonsense more slowly.
 
 So both Magento harnesses now **abort** rather than report:
 

@@ -1,10 +1,23 @@
 #!/bin/bash
 # Which ini directive makes FrankenPHP SLOWER on Magento?
 #
-# bench/magento.sh measures FrankenPHP at ~73 req/s on the shared tuned ini and
-# ~90 on its own bundled one (FP_INI=native), reproducibly. That is backwards,
-# and until it is understood "same ini" cannot be assumed to mean "fair". This
-# changes one directive at a time against the same server.
+# ANSWERED, 2026-08-21: none of them. All five variants land between 100 and 111
+# req/s, with the between-variant spread no larger than the within-variant spread
+# across rounds. The claim this script was written to investigate — that the
+# shared tuned ini penalised FrankenPHP (73 req/s against 90 on its own) — is
+# withdrawn; it came from comparing two three-way runs against one control run,
+# which is not a controlled test.
+#
+# Kept because it is the controlled test, and because the level it measures
+# (~105 req/s alone against 73-90 with three servers resident) is the evidence
+# that absolute numbers do not transfer between harnesses, only ratios within
+# one run. Re-run it before believing any new claim about FrankenPHP's ini.
+#
+# NOTE: the frankenphp block below MUST span lines. Caddy rejects
+# `frankenphp { num_threads 4 }` on one line with "Unexpected next token after
+# '{' on same line", the server never starts, and oha against a closed port
+# counts failed connections as requests — which is where this script's first
+# run got 1.2 million req/s for a Magento page.
 #
 # The vacuity guard below is not optional. A first version of this script had no
 # size check, never got Magento ready inside its timeout, and cheerfully reported
@@ -24,7 +37,9 @@ cat > $B/Caddyfile <<EOF
 {
 	auto_https off
 	admin off
-	frankenphp { num_threads 4 }
+	frankenphp {
+		num_threads 4
+	}
 }
 :18251 {
 	root $PUB
@@ -75,7 +90,8 @@ for r in 1 2; do
     fi
     ./bench/bin/oha -z 8s -c 8 --no-tui http://127.0.0.1:18251/ >/dev/null 2>&1
     got[$n]=$(./bench/bin/oha -z 10s -c 8 --no-tui http://127.0.0.1:18251/ 2>/dev/null | awk '/Requests\/sec/ {print $2}')
-    pkill -9 -f frankenphp 2>/dev/null; sleep 2
+    # `wait` on the killed job, so bash does not print "Killed" for each one.
+    pkill -9 -f frankenphp 2>/dev/null; wait 2>/dev/null; sleep 2
   done
   printf "  round %s:" "$r"
   for n in $NAMES; do printf "  %s=%s(%sB)" "$n" "${got[$n]}" "${size[$n]}"; done

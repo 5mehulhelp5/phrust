@@ -289,11 +289,18 @@ yet found. All of it is confined to `requests_per_child != 1`.
   page served by each rather than trusted from an environment variable.
   Previously phrust ran on container defaults and FrankenPHP on its own, so
   every Magento comparison contained an unnoticed tuning difference.
-- Found doing that: **identical configuration is not equal treatment.** The
-  tuned ini makes FrankenPHP *slower* — 73 req/s against 90 on its own bundled
-  one, reproducible. `FP_INI=native` is the control that shows it. Which
-  directive costs it is still unknown, and until it is, no FrankenPHP number
-  should be quoted without saying which ini produced it.
+- Investigated and **withdrew** a claim made in the same session: that the tuned
+  ini makes FrankenPHP slower (73 req/s against 90 on its own bundled one). A
+  controlled bisect — FrankenPHP alone, one directive at a time, each variant
+  verified to be serving the real 108,448-byte page — shows no directive matters:
+  all five land between 100 and 111 req/s, with the between-variant spread no
+  larger than the within-variant spread. The original claim rested on two
+  three-way runs against one control run, which is not a controlled test.
+- What remains unexplained is the level, not the ini: FrankenPHP measures ~105
+  req/s alone and 73–90 inside `bench/magento.sh`, where three servers are
+  resident at once. That is an environment effect and applies to whichever server
+  is measured, so the phrust-against-php-fpm tie is unaffected — but **no
+  absolute number transfers between harnesses**, only ratios within one run.
 - Found by the probe: **phrust does not read `.user.ini`.** There is no
   `PHP_INI_PERDIR` handling anywhere in the codebase. Magento ships
   `pub/.user.ini` setting `memory_limit`, `max_execution_time` and
