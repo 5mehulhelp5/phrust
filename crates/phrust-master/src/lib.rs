@@ -9,4 +9,4 @@ pub use http::{MasterError, Site, serve};
 pub use pool::{PhpResponse, Pool, PoolError};
 // Resolution lives in phrust-routing because a child serving its own socket
 // applies exactly the same rules; re-exported so callers keep one import path.
-pub use phrust_routing::{Resolution, Routing, content_type, resolve};
+pub use phrust_routing::{Fallback, Resolution, Routing, content_type, resolve};

@@ -79,9 +79,9 @@ async fn handle(
 
     // Decide what this path means before reading a body: a static file or a
     // refusal never needs one.
-    let (script_filename, script_name, path_info) = match &site.docroot {
-        None => (String::new(), String::new(), String::new()),
-        Some(docroot) => match resolve(docroot, &uri, &site.index, site.routing) {
+    let (script_filename, script_name, path_info, rewritten_query) = match &site.docroot {
+        None => (String::new(), String::new(), String::new(), None),
+        Some(docroot) => match resolve(docroot, &uri, &site.index, &site.routing) {
             Resolution::NotFound => return Ok(not_found()),
             Resolution::Static { path } => {
                 return Ok(match tokio::fs::read(&path).await {
@@ -100,10 +100,14 @@ async fn handle(
                 path,
                 script_name,
                 path_info,
-            } => (path.display().to_string(), script_name, path_info),
+                query,
+            } => (path.display().to_string(), script_name, path_info, query),
         },
     };
-    let query = request.uri().query().unwrap_or_default().to_owned();
+    // A fallback script is told which path it was asked for, and Apache's
+    // rewrite replaces the query rather than appending to it.
+    let query = rewritten_query
+        .unwrap_or_else(|| request.uri().query().unwrap_or_default().to_owned());
     let headers = request
         .headers()
         .iter()

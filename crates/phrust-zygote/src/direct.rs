@@ -247,7 +247,7 @@ pub(crate) fn serve_without_php(
     stream: &mut TcpStream,
     docroot: Option<&Path>,
     index: &str,
-    routing: Routing,
+    routing: &Routing,
     request: &HttpRequest,
 ) -> Option<Resolution> {
     let Some(docroot) = docroot else {
@@ -261,10 +261,12 @@ pub(crate) fn serve_without_php(
             path,
             script_name,
             path_info,
+            query,
         } => Some(Resolution::Script {
             path,
             script_name,
             path_info,
+            query,
         }),
         Resolution::Static { path } => {
             match std::fs::read(&path) {

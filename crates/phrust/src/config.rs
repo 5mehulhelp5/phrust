@@ -76,6 +76,80 @@ pub struct Routing {
     /// `discover` is on.
     #[serde(default = "yes")]
     pub static_files: bool,
+    /// Directories whose missing files a script generates, as
+    /// `[[routing.fallback]]` tables.
+    ///
+    /// Magento needs two: `/static/` to `static.php` and `/media/` to
+    /// `get.php`. Without them a missing asset reaches the front controller and
+    /// comes back as an HTML error page.
+    #[serde(default, rename = "fallback")]
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// One `[[routing.fallback]]` table.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fallback {
+    /// URL prefix, with both slashes: `/static/`.
+    pub prefix: String,
+    /// Script that generates the file, relative to the document root.
+    pub script: String,
+    /// Query parameter carrying the requested path, if the script wants one.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Drop a leading `version.../` segment after the prefix.
+    #[serde(default)]
+    pub strip_version: bool,
+}
+
+impl Fallback {
+    /// Renders as one `--fallback` argument for the zygote.
+    pub fn to_arg(&self) -> String {
+        let mut out = format!("prefix={},script={}", self.prefix, self.script);
+        if let Some(query) = &self.query {
+            out.push_str(&format!(",query={query}"));
+        }
+        if self.strip_version {
+            out.push_str(",strip_version=true");
+        }
+        out
+    }
+
+    /// Parses what `to_arg` produced.
+    pub fn from_arg(text: &str) -> Result<Self, String> {
+        let mut prefix = None;
+        let mut script = None;
+        let mut query = None;
+        let mut strip_version = false;
+        for field in text.split(',') {
+            let (name, value) = field
+                .split_once('=')
+                .ok_or_else(|| format!("fallback field is not name=value: {field}"))?;
+            match name {
+                "prefix" => prefix = Some(value.to_owned()),
+                "script" => script = Some(value.to_owned()),
+                "query" => query = Some(value.to_owned()),
+                "strip_version" => strip_version = value == "true",
+                other => return Err(format!("unknown fallback field: {other}")),
+            }
+        }
+        Ok(Self {
+            prefix: prefix.ok_or("fallback needs a prefix")?,
+            script: script.ok_or("fallback needs a script")?,
+            query,
+            strip_version,
+        })
+    }
+
+    /// Converts to the routing crate's type.
+    pub fn to_routing(&self) -> phrust_master::Fallback {
+        phrust_master::Fallback {
+            prefix: self.prefix.clone(),
+            script: self.script.clone(),
+            query: self.query.clone(),
+            strip_version: self.strip_version,
+        }
+    }
 }
 
 /// `[pool]`
@@ -155,6 +229,7 @@ impl Default for Routing {
         Self {
             discover: yes(),
             static_files: yes(),
+            fallbacks: Vec::new(),
         }
     }
 }

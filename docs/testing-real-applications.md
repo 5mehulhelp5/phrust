@@ -258,6 +258,36 @@ One trap, which cost a cycle here: **`php.ini` comments are `;`, not `#`.** A
 silently ignored while the server starts perfectly happily and reports the
 defaults. phrust now warns about any line PHP will not accept as a directive.
 
+**Static and media files.** Magento generates assets on demand and states the
+rules in its own `pub/static/.htaccess`. phrust needs `[[routing.fallback]]`
+tables to match them, or a request for a stylesheet is answered by the front
+controller with a 40 kB HTML error page:
+
+```toml
+[[routing.fallback]]
+prefix        = "/static/"
+script        = "static.php"
+query         = "resource"
+strip_version = true
+
+[[routing.fallback]]
+prefix = "/media/"
+script = "get.php"
+```
+
+`strip_version` is what makes `dev/static/sign 1` work — the default in many
+installs. Signed URLs look like `/static/version1787286318/frontend/...`, and
+that segment is not on disk. Measured before and after on this install with
+signing on: every asset 404'd with a 39 kB HTML body; now `styles-m.css` returns
+297 kB of CSS. A missing media file reaches `get.php` and comes back as an image
+rather than an error page.
+
+A missing *static* file in production mode still returns 404, and that is
+correct: `StaticResource.php` refuses to generate when the mode is production
+(lines 150-174), because assets are meant to be deployed. The difference is which
+script decides — it is now `static.php` returning an empty 404 rather than
+`index.php` rendering an error page.
+
 **Two well-known performance modules** were installed and verified:
 
 - `creatuity/magento2-interceptors` compiles interceptors so plugins are called

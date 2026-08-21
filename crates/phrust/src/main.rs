@@ -117,6 +117,10 @@ enum Command {
         /// Serve static files found in the document root.
         #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
         static_files: bool,
+        /// A directory whose missing files a script generates, as
+        /// `prefix=/static/,script=static.php,query=resource,strip_version=true`.
+        #[arg(long)]
+        fallback: Vec<String>,
         /// Number of children.
         #[arg(long)]
         children: usize,
@@ -160,6 +164,7 @@ fn main() {
             index,
             discover,
             static_files,
+            fallback,
             children,
             requests_per_child,
         } => {
@@ -183,6 +188,16 @@ fn main() {
                 routing: phrust_master::Routing {
                     discover,
                     static_files,
+                    fallbacks: fallback
+                        .iter()
+                        .map(|text| match config::Fallback::from_arg(text) {
+                            Ok(parsed) => parsed.to_routing(),
+                            Err(error) => {
+                                eprintln!("{error}");
+                                std::process::exit(2);
+                            }
+                        })
+                        .collect(),
                 },
                 children,
                 requests_per_child,
@@ -342,6 +357,10 @@ fn serve(settings: Config) {
     args.push(settings.routing.discover.to_string().into());
     args.push("--static-files".into());
     args.push(settings.routing.static_files.to_string().into());
+    for entry in &settings.routing.fallbacks {
+        args.push("--fallback".into());
+        args.push(entry.to_arg().into());
+    }
     if direct {
         args.push("--direct-listen".into());
         args.push(listen.to_string().into());
@@ -408,6 +427,12 @@ fn serve(settings: Config) {
         routing: phrust_master::Routing {
             discover: settings.routing.discover,
             static_files: settings.routing.static_files,
+            fallbacks: settings
+                .routing
+                .fallbacks
+                .iter()
+                .map(config::Fallback::to_routing)
+                .collect(),
         },
     };
     let result = runtime.block_on(phrust_master::serve(listen, pool, site));

@@ -56,7 +56,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
 
     let docroot = config.docroot.clone();
     let index = config.index.clone();
-    let routing = config.routing;
+    let routing = config.routing.clone();
     let handler = config.handler_script.clone();
 
     let incoming = Rc::clone(&held);
@@ -110,17 +110,18 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                         writer,
                         docroot.as_deref(),
                         &index,
-                        routing,
+                        &routing,
                         &request,
                     )
                 };
 
-                let (script_path, script_name, path_info) = match resolved {
+                let (script_path, script_name, path_info, rewritten_query) = match resolved {
                     Some(phrust_routing::Resolution::Script {
                         path,
                         script_name,
                         path_info,
-                    }) => (path, script_name, path_info),
+                        query,
+                    }) => (path, script_name, path_info, query),
                     // Answered without PHP; if the client is done, drop it.
                     _ => {
                         if !request.keep_alive {
@@ -149,7 +150,8 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                 let info = phrust_php::HttpRequest {
                     method: request.method,
                     uri: request.path,
-                    query: request.query,
+                    // A fallback script is told which path it was asked for.
+                    query: rewritten_query.unwrap_or(request.query),
                     headers: request.headers,
                     body: request.body,
                     remote_addr: String::new(),

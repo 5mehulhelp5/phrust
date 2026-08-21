@@ -33,6 +33,21 @@ opcache.jit_buffer_size=64M
 opcache.jit=tracing
 """
 
+# Magento generates assets on demand and states the rules in its own
+# pub/static/.htaccess: strip the "version.../" segment a signed URL carries,
+# serve the file if it is there, and otherwise hand the path to static.php,
+# which builds it. Media works the same way through get.php. Without these a
+# missing stylesheet reaches index.php and comes back as a 40kB HTML error page.
+[[routing.fallback]]
+prefix        = "/static/"
+script        = "static.php"
+query         = "resource"
+strip_version = true
+
+[[routing.fallback]]
+prefix = "/media/"
+script = "get.php"
+
 [pool]
 # Magento cannot use worker mode: its shared request object serves every URL the
 # first URL's page. See docs/worker-mode.md.
