@@ -62,6 +62,23 @@ those pages are not slow because of the server.
 
 ## 2026-08-19 — worker mode: phrust reaches parity with php-fpm
 
+> **RETRACTED, 2026-08-21. Do not quote any number in this section.** It reports
+> Magento under *worker mode*, and Magento does not run under worker mode: its
+> request is a shared instance in the object manager built from the first
+> request, so every later URL is served the first URL's page with HTTP 200. That
+> was established the next day in `2d25e69`, after this section was written in
+> `a8ad6a4`. The section's own giveaway is in the text below — "identical
+> 27,201-byte responses", where the Magento homepage is 108,449 bytes. A server
+> returning one small page for every URL is not doing the work being measured,
+> and it is fast because of it. The `ab` harness used here was separately shown
+> to be the bottleneck rather than either server; see the correction at the end
+> of this document.
+>
+> Kept rather than deleted, because a retracted measurement is a record of how
+> the mistake was possible: worker mode was measured before it was verified to
+> be *correct*, and a benchmark cannot tell you that the pages were wrong. The
+> current Magento measurement is the three-way run at the end of this document.
+
 The result after making persistent workers the default, which is what php-fpm
 has always done and what phrust should have done from the start.
 
@@ -682,3 +699,97 @@ worker mode. Different workloads reward different things: at ~130 req/s a Magent
 page spends its time inside PHP, so the per-request server overhead that decides
 the Symfony benchmark is lost in the noise, and what is left favours phrust's
 model. The server only matters when the server is the bottleneck.
+
+## 2026-08-21 — Magento against the stack people actually run
+
+Every earlier Magento comparison on this page is phrust against FrankenPHP.
+nginx + php-fpm — the stack a Magento shop runs today, and the winner of the
+older three-way tables — was missing from `bench/magento.sh` entirely, so the
+"30% faster" headline was measured against the alternative nobody is migrating
+from.
+
+All three now run at once, rotated, on **one shared php.ini**. That last part was
+also missing: phrust previously ran on the container defaults (opcache 128 MB,
+`validate_timestamps=1`, no JIT) and FrankenPHP on its own bundled ones, so the
+comparison contained a tuning difference nobody had noticed. The script now
+writes a single ini, points all three at it, and **verifies through the servers
+themselves** with a probe page rather than trusting the environment variable.
+
+Magento 2.4-develop, sample data, production mode, `cache:disable full_page`,
+four workers each, `oha -c 8`, ten rounds with the order rotated. All three
+returned the identical 108,448-byte homepage.
+
+| | req/s (median) | range |
+|---|---|---|
+| phrust `request-cycle` | **136.5** | 132–141 |
+| nginx + php-fpm | **136.8** | 127–141 |
+| FrankenPHP classic | 73.1 | 69–76 |
+
+**phrust ties nginx + php-fpm.** The ranges overlap completely and the lead
+changed hands between runs; there is no throughput claim to make here in either
+direction. FrankenPHP classic is about 1.87× behind both.
+
+That is the honest headline, and it is a smaller claim than the one it replaces.
+What a Magento shop gains by moving from nginx + php-fpm to phrust is one binary
+instead of three services, not requests per second.
+
+### Identical configuration is not the same as equal treatment
+
+Pinning the shared ini made **FrankenPHP slower**: 73 req/s on the tuned ini
+against 90 on its own bundled one (opcache 128 MB, `validate_timestamps=1`),
+reproducible across runs. Its bundled PHP also reports `jit=off` no matter what
+the ini asks for, so leaving JIT on gives phrust and php-fpm something FrankenPHP
+cannot have — `JIT=disable` is therefore the fair setting and the table above
+uses it.
+
+Which directive costs FrankenPHP is not yet known; `FP_INI=native` in the script
+is the control that demonstrates the effect. Until it is understood, "same ini"
+cannot be assumed to mean "fair", and this page should not present a
+FrankenPHP number without saying which ini produced it.
+
+### A compatibility gap the probe found
+
+php-fpm reported `memory_limit=756M` where phrust and FrankenPHP reported 2G.
+The 756M comes from Magento's own `pub/.user.ini`, which also sets
+`max_execution_time = 18000` and `session.auto_start = off`. **phrust does not
+read `.user.ini` at all** — there is no `PHP_INI_PERDIR` handling in the
+codebase. An application whose settings live there gets different behaviour under
+phrust than under php-fpm, which matters more than the numbers on this page for a
+project whose stated advantage is compatibility.
+
+## 2026-08-21 — Magento in worker mode: correct, and leaking
+
+`docs/worker-mode.md` said Magento could not run in worker mode without changing
+how Magento builds its object manager. It can: snapshot `_sharedInstances` after
+boot and restore it before each request, so the request object is rebuilt from
+the current `$_SERVER` instead of being reused. Ninety lines, no Magento changes.
+See `docs/fixtures/magento/phrust-worker-spike.php`.
+
+**Correctness passes.** Twelve rounds over four URLs against `request-cycle`,
+comparing title, status and byte size — every URL matched, no size drift. Four
+distinct boot ids across twenty requests with four children: one boot each.
+
+**Memory fails.** Ten consecutive rounds at ~200 req/s, both modes measured with
+the same RSS function over the same processes:
+
+| round | worker req/s | worker RSS | request-cycle req/s | request-cycle RSS |
+|---|---|---|---|---|
+| 1 | 231 | 11.1 GB | 138 | 364 MB |
+| 3 | 200 | 20.7 GB | 140 | 365 MB |
+| 6 | 181 | 32.8 GB | 135 | 365 MB |
+| 7 | 211 | 24.5 GB ← child died | 140 | 48 MB |
+| 10 | 229 | 31.8 GB | 140 | 366 MB |
+
+About 2 MB retained per request, with throughput sagging as it grows and
+recovering when a child is recycled. `request-cycle` is flat on both axes, which
+is what makes the worker column believable rather than a broken measurement.
+
+The cause is not mysterious: dropping our reference to what a request built does
+not make it garbage, because objects retained from boot still point into it. It
+is the problem Magento's `Resetter` and its `WeakMap` exist to solve. The next
+attempt decorates the production `FactoryInterface` to register every instance
+with a `Resetter` and calls `_resetState()` between requests.
+
+Recorded here rather than left in a branch because the previous conclusion —
+that this needed Magento itself to change — was wrong, and the correction is
+worth more than the experiment.

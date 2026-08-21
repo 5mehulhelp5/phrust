@@ -188,14 +188,58 @@ served the *first* URL's page, with HTTP 200:
 
 Calling `_resetState()` on the request and response — both do implement the
 interface — changes the bytes returned but not the routing. That is the point of
-the 204: no small subset is enough. Magento's own `Resetter` is wired into the
-object manager's construction rather than registered as a service, so a worker
-script cannot reach it. Making Magento work in worker mode means changing how
-Magento builds its object manager, not writing a better entry script — which is
-why neither phrust nor FrankenPHP ships one.
+the 202: no small subset is enough.
+
+### Correction, 2026-08-21: a worker script *can* do it
+
+An earlier version of this section said Magento's own `Resetter` "is wired into
+the object manager's construction rather than registered as a service, so a
+worker script cannot reach it", and that a recipe would mean changing how Magento
+builds its object manager. Both claims were wrong.
+
+The production `ObjectManager` has no resetter at all — its constructor is
+`(FactoryInterface, ConfigInterface, &$sharedInstances)`. `getResetter()` exists
+only on `TestFramework\ApplicationStateComparator\ObjectManager`, which extends
+the integration-test object manager and is unreachable in production.
+
+And a recipe does not need it. Snapshot `_sharedInstances` after boot, when it
+holds bootstrap objects and nothing request-shaped, and restore that snapshot
+before each request: everything the previous request built is dropped, so the
+request object is rebuilt from the current `$_SERVER` rather than reused. Ninety
+lines and three reflection handles, with no changes to Magento.
+
+Measured against `request-cycle` over twelve rounds of four URLs, comparing
+title, status and byte size: **every URL matched, with no size drift.** The
+table above becomes correct — the login page is the login page, and
+`/no-such-page-xyz` is a 404. Throughput is about 1.5× `request-cycle`.
+
+### Why it is still not shipped
+
+It leaks about 2 MB per request. Ten consecutive rounds at ~200 req/s, against
+`request-cycle` measured the same way:
+
+| | RSS across ten rounds | req/s |
+|---|---|---|
+| `request-cycle` | 48–366 MB, flat | 135–140, flat |
+| worker, container rollback | 11.1–32.8 GB, climbing | 231 falling to 181 |
+
+Dropping phrust's reference to what a request built does not make it garbage:
+objects retained from boot still hold references into it. That is exactly what
+Magento's `Resetter` and its `WeakMap` exist to solve, and why the test framework
+decorates the *factory* to track every instance rather than swapping the shared
+array.
+
+So the obstacle is not architectural. It is one named memory problem with a known
+shape, and Magento ships the machinery for it in `lib/internal`. The next attempt
+is to decorate the production `FactoryInterface` so every instance is registered
+with a `Resetter`, then call `_resetState()` between requests.
+
+The experiment is kept in `docs/fixtures/magento/phrust-worker-spike.php`. **It is
+not a recipe and must not be pointed at a production store.**
 
 `magento.rs` pins the property this breaks: different URLs must return different
-pages. Any future recipe has to pass that before it can be believed.
+pages. Any future recipe has to pass that *and* hold memory flat before it can be
+believed.
 
 ## What it asks of your application
 

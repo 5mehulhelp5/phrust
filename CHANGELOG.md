@@ -271,3 +271,59 @@ yet found. All of it is confined to `requests_per_child != 1`.
   occupy N children for 10 s at a time. That is a load problem rather than a
   permanent denial of service, and it is why direct mode belongs behind
   something that buffers connections.
+
+### Design v2, and the measurements that forced it
+
+- Added [design v2](docs/superpowers/specs/2026-08-21-phrust-v2.md), superseding
+  v1. Everything in v1 that could be measured has been, and the measurements
+  disagreed with the design: the warm-heap zygote that was the whole thesis is
+  the slowest way phrust runs anything real, while the modes that win —
+  `request-cycle`, and `worker` with `direct` — are barely in v1 at all.
+- **Magento is now benchmarked against nginx + php-fpm**, which was missing from
+  `bench/magento.sh` entirely. It is the stack a Magento shop actually runs, so
+  the previous "30% faster than FrankenPHP" headline was measured against the
+  alternative nobody is migrating from. Ten rotated rounds, shared ini,
+  identical 108,448-byte pages: **phrust ties nginx + php-fpm** (136.5 against
+  136.8 req/s, ranges overlapping) and is ~1.87× ahead of FrankenPHP classic.
+- All three servers now read **one shared php.ini**, verified through a probe
+  page served by each rather than trusted from an environment variable.
+  Previously phrust ran on container defaults and FrankenPHP on its own, so
+  every Magento comparison contained an unnoticed tuning difference.
+- Found doing that: **identical configuration is not equal treatment.** The
+  tuned ini makes FrankenPHP *slower* — 73 req/s against 90 on its own bundled
+  one, reproducible. `FP_INI=native` is the control that shows it. Which
+  directive costs it is still unknown, and until it is, no FrankenPHP number
+  should be quoted without saying which ini produced it.
+- Found by the probe: **phrust does not read `.user.ini`.** There is no
+  `PHP_INI_PERDIR` handling anywhere in the codebase. Magento ships
+  `pub/.user.ini` setting `memory_limit`, `max_execution_time` and
+  `session.auto_start`; php-fpm applies it and phrust silently does not. A
+  compatibility gap in the project whose stated advantage is compatibility.
+- **Retracted** the 2026-08-19 "worker mode reaches parity with php-fpm"
+  benchmark. It measured Magento under worker mode, which does not work — every
+  URL returns the first URL's page — so it was fast because it was wrong. Its
+  own giveaway was in the text: "identical 27,201-byte responses", where the
+  homepage is 108,449 bytes. Worker mode was benchmarked before it was verified
+  to be correct, and a throughput harness cannot tell you the pages were wrong.
+
+### Magento in worker mode: the documented conclusion was wrong
+
+- `docs/worker-mode.md` said a recipe would mean "changing how Magento builds
+  its object manager, not writing a better entry script". Both halves were
+  wrong. The production `ObjectManager` has **no resetter at all** — its
+  constructor is `(FactoryInterface, ConfigInterface, &$sharedInstances)`, and
+  `getResetter()` exists only on a *test-framework* subclass unreachable in
+  production.
+- A worker script does it in ~90 lines with no Magento changes: snapshot
+  `_sharedInstances` after boot, restore it before each request, so the request
+  object is rebuilt from the current `$_SERVER` instead of reused.
+  **Correctness passes** — twelve rounds over four URLs against `request-cycle`,
+  matching title, status and byte size with no drift, at ~1.5× the throughput.
+- **It leaks ~2 MB per request** and is therefore not shipped. Ten rounds at
+  ~200 req/s took the worker tree from 11.1 GB to 32.8 GB; `request-cycle`
+  measured the same way stays between 48 and 366 MB. Dropping our reference to
+  what a request built does not make it garbage, because objects retained from
+  boot still point into it — which is what Magento's `Resetter` and its
+  `WeakMap` exist to solve.
+- Kept as `docs/fixtures/magento/phrust-worker-spike.php`, labelled an
+  experiment, so the next attempt starts from a known position.

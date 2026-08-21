@@ -115,13 +115,19 @@ fn different_urls_return_different_pages() {
     if !app_available() {
         return;
     }
-    // This is the property worker mode breaks, and it breaks it *silently*:
-    // Magento's request object is a shared instance in the object manager built
-    // from the first request, so every later URL is served the first URL's page
-    // with HTTP 200. Measured: the login page, the account-creation page and a
-    // missing page all came back as the homepage, byte for byte.
+    // This is the property a naive worker mode breaks, and it breaks it
+    // *silently*: Magento's request object is a shared instance in the object
+    // manager built from the first request, so every later URL is served the
+    // first URL's page with HTTP 200. Measured: the login page, the
+    // account-creation page and a missing page all came back as the homepage,
+    // byte for byte.
     //
-    // Whatever any future Magento worker recipe does, it has to pass this.
+    // A worker script CAN satisfy this — snapshotting `_sharedInstances` after
+    // boot and restoring it per request passes all twelve rounds of the soak in
+    // bench/magento-worker-spike.sh. It is not shipped because it leaks ~2 MB a
+    // request; see docs/worker-mode.md. So this test still guards
+    // `request-cycle`, and any future recipe has to pass it *and* hold memory
+    // flat before it can be believed.
     let server = Server::start(18241);
 
     let (home_status, home) = server.get("/");

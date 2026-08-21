@@ -1,15 +1,25 @@
 # phrust
 
-A Rust HTTP/1 server that embeds PHP and boots your application **once**.
+A Rust HTTP/1 server that embeds PHP: one binary where you would otherwise run
+nginx, a php-fpm pool, and FastCGI between them.
 
-A single-threaded zygote process starts the PHP engine, runs your bootstrap, and
-then forks children that inherit the warm heap copy-on-write. Requests are served
-by children that never re-run the bootstrap — the cost PHP normally pays on every
-single request.
+Three ways to run an application, because they suit different ones:
 
-phrust is an alternative to FrankenPHP. It is honest about where the wins are:
-PHP itself remains the bottleneck, and the point is **application compatibility**,
-not microseconds. See [the design](docs/superpowers/specs/2026-08-19-phrust-design.md).
+| mode | isolation by | needs from the application |
+|---|---|---|
+| `request-cycle` (default) | PHP's request shutdown, as php-fpm does | nothing |
+| `worker` | the application, between requests | a worker script |
+| `fork-per-request` | a fresh process forked from a warm zygote | an entry script that runs once |
+
+phrust is an alternative to FrankenPHP, and it is honest about where the wins
+are. On Magento it **ties nginx + php-fpm** on throughput and is ~1.87× ahead of
+FrankenPHP's classic mode; in worker mode on Symfony it is ~1.37× *behind*
+FrankenPHP. PHP itself is the bottleneck in every configuration, so the case for
+phrust is one binary, process isolation with a per-request blast radius, and
+**application compatibility** — not requests per second. Every number here is
+measured, with the losses included: see [benchmarks](docs/benchmarks.md).
+
+See [the design](docs/superpowers/specs/2026-08-21-phrust-v2.md).
 
 ## Status
 
@@ -36,7 +46,8 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Configuration](docs/configuration.md) — `phrust.toml`, routing, pool
 - [Serving applications](docs/serving-applications.md) — document root, routing, security rules
 - [Troubleshooting](docs/troubleshooting.md)
-- [Design spec](docs/superpowers/specs/2026-08-19-phrust-design.md)
+- [Design spec v2](docs/superpowers/specs/2026-08-21-phrust-v2.md) — current
+- [Design spec v1](docs/superpowers/specs/2026-08-19-phrust-design.md) — superseded
 - [Implementation plan](docs/superpowers/plans/2026-08-19-phrust-v1.md)
 - Internals: [warm request mechanism](docs/internals/warm-request-mechanism.md) ·
   [fork model](docs/internals/fork-model.md) ·
