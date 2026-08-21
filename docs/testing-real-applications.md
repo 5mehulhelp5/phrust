@@ -226,3 +226,52 @@ docker compose run --rm dev cargo test -p phrust --test magento -- --test-thread
 The second test looks trivial and is not. Worker mode passes a naive check
 because every response is a valid, complete Magento page — just always the same
 one. Testing only `/` would have reported success.
+
+
+### Production tuning, and what it was worth
+
+A working `phrust.toml` for a production Magento is in
+[`docs/fixtures/magento/phrust.toml`](fixtures/magento/phrust.toml).
+
+**opcache.** phrust enables opcache but inherits the system defaults, which are
+sized for a small application. Magento ships 49,878 PHP files and one page touches
+about 3,700 of them at ~21 kB each:
+
+| | default | Magento |
+|---|---|---|
+| `opcache.max_accelerated_files` | 10,000 | 60,000 |
+| `opcache.memory_consumption` | 128 MB | 512 MB |
+| `opcache.validate_timestamps` | 1 | 0 |
+| `opcache.interned_strings_buffer` | 8 MB | 32 MB |
+
+`validate_timestamps=0` removes a `stat()` per file per request and means code
+changes need a restart, which is what production wants.
+
+**Two well-known performance modules** were installed and verified:
+
+- `creatuity/magento2-interceptors` compiles interceptors so plugins are called
+  directly rather than looked up per call. Verified structurally rather than
+  taken on trust: before, 2,246 of 2,247 generated interceptors called
+  `___callPlugins`; after `setup:di:compile`, none do, and each holds its plugins
+  as typed properties. Note it must be enabled explicitly — `composer require`
+  leaves it at `'Creatuity_Interception' => 0`. It also adds a `compiled_plugins`
+  cache type, which arrives disabled.
+- `vendic/module-optimize-cache-size` removes `catalog_product_view_id_`,
+  `catalog_product_view_sku_`, `catalog_product_view_attribute_set_` and
+  `catalog_category_view_id_` layout handles, collapsing per-entity cache keys.
+  It is on by default through `etc/config.xml`; the values were also written to
+  `core_config_data` so they survive a module update changing its defaults.
+
+  Read its `RemoveHandlers` plugin before enabling it on a real store. Handles
+  with a matching *database* layout update are preserved, so admin Custom Layout
+  Updates keep working — but the attribute-set handle is removed unconditionally,
+  with no such check, so layout XML keyed on an attribute set stops applying.
+
+**What it was worth here: nothing measurable.** Homepage throughput before the
+modules was 118.8-134.1 req/s and after 118.9-132.2, on the same harness; the
+opcache tuning likewise moved nothing. That is not evidence the changes are
+useless — it is evidence this benchmark does not exercise what they fix. One
+cached URL never approaches the 10,000-file opcache ceiling, and the interceptor
+saving is per plugin call on a page whose time goes to templates and the
+database. Both changes are still right for a real store, which serves many URLs
+and an admin panel. Neither was kept on the strength of a number it did not earn.
