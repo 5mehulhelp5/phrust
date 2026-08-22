@@ -368,3 +368,30 @@ yet found. All of it is confined to `requests_per_child != 1`.
   `phrust_handle_request()`. Verified against Magento 2.4.9: different URLs
   return different pages, a missing page 404s, `unreset` is 0 and held memory
   sits at its floor.
+
+### A resident Magento worker, measured
+
+- mcube (qoliber, private), a resident-worker architecture for Magento written
+  against FrankenPHP, runs on phrust **unmodified** and is **7.4× nginx +
+  php-fpm** on the workload phrust exists for: Magento 2.4.9, production, full
+  page cache on, four workers each, six rotated rounds, identical
+  111,553-byte pages.
+
+  | | req/s (median) |
+  |---|---|
+  | phrust, mcube resident worker | **957.5** |
+  | nginx + php-fpm | 129.2 |
+  | phrust `request-cycle` | 115.1 |
+
+- Full page cache does not close that gap, which is the point: it saves the
+  rendering, not the bootstrap, and a per-request model pays the bootstrap
+  before it can discover the page was cached.
+- `x-mcube-unreset: 0` was checked before any speed number was taken — no live
+  shared instance still held the previous request's state.
+- This retires the phrust worker spike shipped yesterday. Registering every
+  instance with Magento's own `Resetter` is what holds; snapshotting
+  `_sharedInstances` is not.
+- Recorded with its limits in [benchmarks](docs/benchmarks.md): the harness does
+  not pin one ini across servers, it is one warm URL, the spread is wide, and
+  `unreset: 0` has been sampled rather than soaked.
+- `bench/mcube.sh` runs it against any store via `MCUBE_ROOT`.

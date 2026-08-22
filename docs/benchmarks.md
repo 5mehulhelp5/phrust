@@ -851,3 +851,73 @@ Printing the sizes and trusting a human to read them is not a guard. The
 three-way's own size check was print-only until this happened; its numbers
 survive because the sizes were in fact identical in every run, but that was
 luck rather than design.
+
+## 2026-08-22 — a resident Magento worker, and what it is worth
+
+The number this project was started for, produced by an application rather than
+by the server.
+
+mcube (qoliber, private) is a resident-worker architecture for Magento built
+against FrankenPHP. It runs on phrust unmodified through
+`docs/fixtures/mcube/phrust-worker.php`, which supplies the two things it asks of
+a server — a `frankenphp_handle_request()` to drive its loop, and a worker-mode
+marker to check at boot. Nothing in the application is patched.
+
+Magento 2.4.9, production mode, **full page cache on**, four workers each,
+`oha -c 8`, six rounds with the order rotated. All three returned the identical
+111,553-byte homepage, and the worker reported `x-mcube-unreset: 0` — no live
+shared instance still holding the previous request's state — before any speed
+number was taken.
+
+| | req/s (median) | range |
+|---|---|---|
+| **phrust, mcube resident worker** | **957.5** | 859–1187 |
+| nginx + php-fpm | 129.2 | 123–131 |
+| phrust `request-cycle` | 115.1 | 102–123 |
+
+**7.4× nginx + php-fpm**, on the workload and the cache configuration a real
+store runs.
+
+### Why the gap is this large, and why the cache does not close it
+
+Full page cache saves the *rendering*. It does not save the *bootstrap*: a
+per-request model builds Magento's object manager, reads its configuration and
+assembles its plugin graph before it can discover that the page was cached. That
+is why nginx + php-fpm and `request-cycle` sit together at ~120 req/s while the
+resident worker, which pays neither, is at ~950.
+
+[What worker mode would be worth on Magento](#2026-08-19--what-worker-mode-would-be-worth-on-magento)
+predicted ~10× from first principles in August and could not demonstrate it,
+because neither phrust nor FrankenPHP had a recipe. The prediction was close and
+the reason it went unclaimed for so long was that the missing piece was never
+the server.
+
+### What this measurement is not
+
+- **Not a like-for-like ini comparison.** Unlike `bench/magento.sh`, this harness
+  does not pin one php.ini across the three servers; php-fpm runs on the
+  container defaults. The `request-cycle`-against-fpm difference here (115 vs
+  129) is therefore not evidence of anything about phrust, and should not be read
+  against the tie those two measured under a shared ini. The headline gap is an
+  order of magnitude and no ini difference accounts for it.
+- **One warm URL.** A real traffic mix includes cache misses, cart and checkout,
+  where the bootstrap saving remains but the rendering cost returns. Expect a
+  smaller ratio in aggregate.
+- **The spread is wide.** The worker ranged 859–1187 across six rounds, the usual
+  behaviour of this machine under sustained load. The median is the figure; the
+  peak is not.
+- **`unreset: 0` was checked on a request, not soaked.** It is the right property
+  and the right instrument, but a handful of requests is not a soak.
+
+### What phrust had to change
+
+Two things, both small, and one of them was a bug this exercise found:
+
+1. `$_SERVER['PHRUST_WORKER']` now exists, because
+   `function_exists('phrust_handle_request')` is true in every mode and a
+   resident application needs something to refuse on.
+2. It is set for the worker's **boot**, not only per request. The first
+   implementation set it per request; a resident application checks it before
+   entering its loop, so it saw nothing, refused, and returned — and the child
+   then exited and was respawned forever while every request hung with nothing
+   logged at any level.
