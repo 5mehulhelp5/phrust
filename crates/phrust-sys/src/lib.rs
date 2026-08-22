@@ -564,6 +564,23 @@ pub fn run_worker(
     // a warm heap: the script's globals must outlive any individual request.
     let started = unsafe { phrust_request_startup() } == 0;
     let result = if started {
+        // `PHRUST_WORKER` has to be visible to the script's *boot*, not only to
+        // its requests. A resident application checks it before entering the
+        // loop and refuses to run otherwise, so a marker that appears only once
+        // a request arrives is invisible exactly where it is needed: the guard
+        // sees nothing, the script returns before its loop, the child exits,
+        // and the zygote respawns it forever while every request hangs with
+        // nothing logged.
+        install_request(&RequestInfo {
+            method: "GET".to_owned(),
+            uri: String::new(),
+            query: String::new(),
+            content_type: None,
+            cookies: None,
+            server_vars: vec![("PHRUST_WORKER".to_owned(), "1".to_owned())],
+            body: Vec::new(),
+        });
+        refresh_superglobals();
         let _ = take_output();
         execute_file(script).map(|_| ())
     } else {

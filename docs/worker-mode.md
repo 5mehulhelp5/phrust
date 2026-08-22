@@ -237,6 +237,44 @@ with a `Resetter`, then call `_resetState()` between requests.
 The experiment is kept in `docs/fixtures/magento/phrust-worker-spike.php`. **It is
 not a recipe and must not be pointed at a production store.**
 
+### An application that already solves this runs on phrust unmodified
+
+mcube (qoliber, private) is a resident-worker architecture for Magento built
+against FrankenPHP. Its `ResidentObjectManager` extends Magento's own
+`App\ObjectManager`, constructs a `Resetter`, and registers **every object the
+factory builds** with it — the approach named above as the next attempt — and it
+audits the result rather than assuming it: `unreset` counts how many live shared
+instances would still hold the last customer's state, and healthy is exactly
+zero.
+
+Its coupling to FrankenPHP is two things: the loop function, and a boot guard on
+`$_SERVER['FRANKENPHP_WORKER']`. `docs/fixtures/mcube/phrust-worker.php` supplies
+both — phrust does not define `frankenphp_handle_request()`, so a plain PHP
+function of that name can delegate to `phrust_handle_request()` — and requires
+the application's own worker. **Nothing in the application is patched.**
+
+Measured on phrust, one worker, Magento 2.4.9:
+
+| URL | status | bytes | title |
+|---|---|---|---|
+| `/` | 200 | 111,553 | Home Page |
+| `/customer/account/login/` | 200 | 45,006 | Customer Login |
+| `/no-such-page-xyz` | **404** | 48,347 | 404 Not Found |
+| `/customer/account/create/` | 200 | 49,128 | Create New Customer Account |
+| `/` again | 200 | 111,553 | Home Page |
+
+with `x-mcube-unreset: 0` and held memory sitting at its floor rather than
+climbing. So Magento worker mode is not blocked by anything in phrust, and the
+container-rollback spike above is superseded as an approach — registering
+instances with Magento's `Resetter` is what actually holds.
+
+Finding this also found a bug in phrust: see
+[telling whether you are in worker mode](#telling-whether-you-are-in-worker-mode).
+The marker was set per request but not for the worker's **boot**, which is where
+a resident application checks it. The guard saw nothing, refused, and the child
+exited — so the zygote respawned it forever while every request hung with
+nothing logged.
+
 `magento.rs` pins the property this breaks: different URLs must return different
 pages. Any future recipe has to pass that *and* hold memory flat before it can be
 believed.

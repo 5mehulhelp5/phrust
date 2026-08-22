@@ -350,3 +350,21 @@ yet found. All of it is confined to `requests_per_child != 1`.
   "no worker bridge installed" from "this child is retiring", which had been
   collapsed into the same `false`.
 - Documented in [worker mode](docs/worker-mode.md#telling-whether-you-are-in-worker-mode).
+
+### The worker marker has to exist before the loop, not only per request
+
+- `$_SERVER['PHRUST_WORKER']` was set when a request arrived, but not for the
+  worker script's own boot — which is where a resident application checks it.
+  The guard saw nothing, refused, and returned before its loop; the child then
+  exited, the zygote respawned it forever, and every request hung with **nothing
+  logged anywhere**. `run_worker` now installs the marker into the boot request
+  context before executing the script.
+- Found by pointing an unmodified mcube resident Magento worker at phrust, which
+  is exactly the guard the first implementation failed to satisfy. A fixture that
+  refuses at boot the same way now pins it.
+- Added `docs/fixtures/mcube/phrust-worker.php`: an adapter that runs an
+  application written for FrankenPHP's worker mode on phrust **without patching
+  it**, by defining `frankenphp_handle_request()` as a delegate to
+  `phrust_handle_request()`. Verified against Magento 2.4.9: different URLs
+  return different pages, a missing page 404s, `unreset` is 0 and held memory
+  sits at its floor.

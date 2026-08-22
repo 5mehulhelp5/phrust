@@ -742,3 +742,40 @@ fn a_worker_script_in_worker_mode_is_told_it_is_a_worker() {
         "a worker must be able to see that it is one; got {body:?}"
     );
 }
+
+#[test]
+fn the_worker_marker_is_set_before_the_loop_starts() {
+    // A resident application checks the marker at BOOT and refuses otherwise.
+    // Setting it only per request is not enough: the guard runs before the
+    // first request exists, sees nothing, and returns. The child then exits
+    // immediately, the zygote respawns it forever, and every request hangs with
+    // no error logged anywhere — which is exactly how this presented when an
+    // unmodified mcube worker was first pointed at phrust.
+    let port = 18274;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/boot-guard.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/boot-guard.php"),
+            "--children",
+            "1",
+            "--mode",
+            "worker",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (status, body) = get(port);
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(status, 200, "the boot guard refused; body {body:?}");
+    assert!(body.contains("booted=ok"), "got {body:?}");
+}
