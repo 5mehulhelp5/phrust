@@ -501,3 +501,20 @@ yet found. All of it is confined to `requests_per_child != 1`.
   which takes the master out of the request path and so removes the thing that
   makes the decision.
 - Documented in [worker mode](docs/worker-mode.md#keeping-generated-assets-out-of-the-worker).
+
+### A soak that runs for hours
+
+- Added `bench/soak.sh`. Everything measured until now runs for minutes, and a
+  resident server's failures are not minute-shaped: a leak of a few kilobytes a
+  request is invisible for an hour and fatal overnight, and a state leak that
+  only appears after a worker has recycled a few hundred times cannot be seen at
+  all in a ten-minute run.
+- It records a **time series** rather than a summary — throughput, `unreset`,
+  tracked instances, PHP-reported memory, the worker tree's Σ PSS from `/proc`,
+  and the request counter — so a trend is a fact rather than a recollection.
+- It **aborts** the moment isolation or correctness breaks, rather than
+  finishing and reporting an average: if `unreset` leaves zero, if the homepage
+  changes size or title, if the login page stops differing from the homepage, or
+  if a missing page stops returning 404. Correctness is re-checked *after* each
+  load slice, because correct-then-degrading is how WordPress failed under
+  worker mode — HTTP 200, right title, silently missing stylesheets.
