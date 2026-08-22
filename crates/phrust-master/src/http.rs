@@ -43,12 +43,26 @@ pub async fn serve(
     fallback_pool: Option<Arc<Pool>>,
     route_pools: Vec<(String, Arc<Pool>)>,
     site: Site,
+    shutdown_grace: std::time::Duration,
 ) -> Result<(), MasterError> {
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(%listen, "phrust listening");
 
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+
+    // Everything that can be busy, so the drain below knows when it is done.
+    let all_pools: Vec<Arc<Pool>> = std::iter::once(Arc::clone(&pool))
+        .chain(fallback_pool.iter().cloned())
+        .chain(route_pools.iter().map(|(_, p)| Arc::clone(p)))
+        .collect();
+
     loop {
-        let (stream, peer) = listener.accept().await?;
+        let (stream, peer) = tokio::select! {
+            accepted = listener.accept() => accepted?,
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+        };
         let pool = Arc::clone(&pool);
         let fallback_pool = fallback_pool.clone();
         let route_pools = route_pools.clone();
@@ -73,6 +87,56 @@ pub async fn serve(
             }
         });
     }
+
+    drain(&all_pools, shutdown_grace).await;
+    Ok(())
+}
+
+/// Waits for in-flight requests to finish, for at most `grace`.
+///
+/// The listener is closed by the time this runs, so nothing new can arrive;
+/// this is only about what was already being served. A child holds a permit for
+/// the whole time it serves, so a pool with no busy children has nothing left
+/// in flight.
+///
+/// Bounded deliberately. An unbounded wait is how a stop fails to end: the
+/// process releases its listener, drains most of the way, then sits on a couple
+/// of long-lived connections. Nothing notices, because the port is free and the
+/// replacement started cleanly — until the dead processes accumulate and the
+/// host runs out of memory.
+async fn drain(pools: &[Arc<Pool>], grace: std::time::Duration) {
+    let busy = |pools: &[Arc<Pool>]| pools.iter().map(|pool| pool.busy()).sum::<usize>();
+
+    let outstanding = busy(pools);
+    if outstanding == 0 {
+        tracing::info!("stopping; nothing in flight");
+        return;
+    }
+    if grace.is_zero() {
+        tracing::warn!(outstanding, "stopping immediately; in-flight requests dropped");
+        return;
+    }
+
+    tracing::info!(
+        outstanding,
+        grace_seconds = grace.as_secs(),
+        "stopping; letting in-flight requests finish"
+    );
+    let deadline = tokio::time::Instant::now() + grace;
+    while tokio::time::Instant::now() < deadline {
+        if busy(pools) == 0 {
+            tracing::info!("drained");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    // Say how many were abandoned and how long was allowed: an operator seeing
+    // this needs to know whether to raise the grace or fix the slow path.
+    tracing::warn!(
+        outstanding = busy(pools),
+        grace_seconds = grace.as_secs(),
+        "grace period expired with requests still running; abandoning them"
+    );
 }
 
 fn not_found() -> Response<Full<Bytes>> {

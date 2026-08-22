@@ -1152,3 +1152,66 @@ fn the_status_listener_reports_saturation_and_health() {
         "the pool size must be reported, got:\n{metrics}"
     );
 }
+
+#[test]
+fn a_request_in_flight_survives_a_shutdown_signal() {
+    // Killing the pool the moment SIGTERM arrives drops whatever was being
+    // served — during a deploy, that is every customer mid-request. Waiting
+    // forever is the opposite failure and a documented one: an unbounded grace
+    // period leaves drained-but-running processes holding connections nobody
+    // notices, because the listener is already free and the replacement starts
+    // cleanly.
+    //
+    // So: stop accepting, let what is in flight finish, and bound the wait.
+    let port = 18283;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/slow.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/slow.php"),
+            "--mode",
+            "worker",
+            "--children",
+            "2",
+            "--shutdown-grace",
+            "20",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get_path(port, "/?ms=1").0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A request that will still be running when the signal lands.
+    let in_flight = std::thread::spawn(move || get_path(port, "/?ms=3000"));
+    std::thread::sleep(Duration::from_millis(700));
+
+    let pid = server.id().to_string();
+    std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("send SIGTERM");
+
+    let (status, body) = in_flight.join().expect("in-flight request");
+    let exited = server.wait().expect("server exits after draining");
+    let _ = server.kill();
+
+    assert_eq!(
+        status, 200,
+        "a request in flight when SIGTERM arrived was dropped: {body:?}"
+    );
+    assert!(
+        body.contains("done=3000"),
+        "the request must finish its work, got {body:?}"
+    );
+    assert!(
+        exited.success() || exited.code().is_some(),
+        "the server must exit rather than hang, got {exited:?}"
+    );
+}

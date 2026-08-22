@@ -46,6 +46,9 @@ enum Command {
         /// Address to serve /health, /ready and /metrics on.
         #[arg(long)]
         status_listen: Option<SocketAddr>,
+        /// Seconds to let in-flight requests finish after a stop signal.
+        #[arg(long)]
+        shutdown_grace: Option<u64>,
         /// Script executed once, before any fork.
         #[arg(long)]
         boot: Option<PathBuf>,
@@ -227,6 +230,7 @@ fn main() {
             config,
             listen,
             status_listen,
+            shutdown_grace,
             boot,
             handler,
             docroot,
@@ -258,6 +262,9 @@ fn main() {
             }
             if let Some(status) = status_listen {
                 settings.server.status_listen = Some(status);
+            }
+            if let Some(grace) = shutdown_grace {
+                settings.server.shutdown_grace = grace;
             }
             if boot.is_some() {
                 settings.php.boot = boot;
@@ -663,6 +670,7 @@ fn serve(settings: Config) {
             .map(|(prefix, _, pool)| (prefix.clone(), Arc::clone(pool)))
             .collect(),
         site,
+        std::time::Duration::from_secs(settings.server.shutdown_grace),
     ));
 
     for (_, supervisor, _) in &route_pools {

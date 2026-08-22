@@ -121,7 +121,34 @@ stripping it every asset 404s.
 A fallback directory is not an exemption from the document root: the same
 traversal, symlink and dotfile refusals apply, and there is a test that says so.
 
-### Health and metrics
+### Stopping
+
+```toml
+[server]
+shutdown_grace = 30   # seconds
+```
+
+On `SIGTERM` or `SIGINT` phrust stops accepting, lets what is already being
+served finish, and then exits. `0` stops immediately and drops whatever was in
+flight.
+
+**The bound is the point.** An unbounded grace period does not end: the process
+releases its listener, drains most of the way, and then waits on a couple of
+long-lived connections for as long as they live. Nothing notices, because the
+port is already free and the replacement started cleanly — so the dead
+processes accumulate, each holding a full copy of the application, until the
+host runs out of memory and a healthy cluster starts answering 503.
+
+If the grace expires with requests still running, phrust logs how many it
+abandoned and how long it allowed, because those are the two numbers that decide
+whether to raise the grace or fix the slow path.
+
+Set it above your slowest legitimate request and below your deployment's
+patience. A long-running admin operation and a resident storefront want
+different values; if both live behind one phrust, the larger one wins and a
+deploy can cut the admin job short.
+
+## Health and metrics
 
 ```toml
 [server]

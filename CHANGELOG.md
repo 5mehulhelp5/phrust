@@ -559,3 +559,22 @@ yet found. All of it is confined to `requests_per_child != 1`.
   check 404s, so the balancer marks all upstreams unhealthy and answers 503 with
   healthy replicas behind it. It is not authenticated — bind it somewhere only
   the operator can reach.
+
+### Graceful shutdown
+
+- `SIGTERM` and `SIGINT` now stop the listener, let in-flight requests finish,
+  and exit. Previously the process group was killed outright, so every request
+  being served at that moment was dropped — during a deploy, that is every
+  customer mid-request.
+- Bounded by `[server] shutdown_grace`, 30 seconds by default. **Unbounded is
+  the other failure and a worse one**: the process releases its listener, drains
+  most of the way, then waits on a few long-lived connections for as long as
+  they live. Nothing notices, because the port is free and the replacement
+  started cleanly, so drained-but-running processes accumulate — each holding a
+  full copy of the application — until a healthy cluster starts answering 503.
+- If the grace expires with work outstanding, phrust logs how many requests it
+  abandoned and how long it allowed. Those are the two numbers that decide
+  whether to raise the grace or fix the slow path.
+- The drain is keyed on the pool's own busy count, which the metrics work added:
+  a child holds a permit for as long as it is serving, so a pool with no busy
+  children has nothing left in flight.

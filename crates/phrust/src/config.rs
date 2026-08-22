@@ -46,6 +46,17 @@ pub struct Server {
     /// authenticated.
     #[serde(default)]
     pub status_listen: Option<SocketAddr>,
+    /// Seconds to let in-flight requests finish after a stop signal.
+    ///
+    /// Bounded on purpose. An unbounded grace period does not end: the server
+    /// stops accepting, drains, and then waits on open connections for as long
+    /// as they live — leaving drained-but-running processes that no health
+    /// check notices, because the listener is already free and the replacement
+    /// started cleanly.
+    ///
+    /// `0` stops immediately, dropping whatever was in flight.
+    #[serde(default = "default_shutdown_grace")]
+    pub shutdown_grace: u64,
 }
 
 /// `[php]`
@@ -260,6 +271,11 @@ fn default_index() -> String {
 fn yes() -> bool {
     true
 }
+/// Long enough for a slow page, short enough that a deploy ends.
+fn default_shutdown_grace() -> u64 {
+    30
+}
+
 fn default_children() -> usize {
     4
 }
@@ -287,6 +303,7 @@ impl Default for Server {
         Self {
             listen: default_listen(),
             status_listen: None,
+            shutdown_grace: default_shutdown_grace(),
         }
     }
 }
