@@ -17,6 +17,7 @@ fn main() {
         boot_script: Some(args[2].clone().into()),
         handler_script: args[3].clone().into(),
         direct_listen: None,
+        preboot: false,
         index: "index.php".to_owned(),
         routing: Default::default(),
         socket_path: args[1].clone().into(),

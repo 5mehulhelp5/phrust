@@ -35,6 +35,15 @@ pub struct ZygoteConfig {
     /// each connection to a child directly. Only meaningful under
     /// [`Isolation::Worker`], where the application does its own routing.
     pub direct_listen: Option<std::net::SocketAddr>,
+    /// Boot the worker script in the zygote and fork children into it.
+    ///
+    /// Under [`Isolation::Worker`] the application otherwise boots once per
+    /// child. With this on, the zygote runs the worker script itself up to the
+    /// point where it first asks for a request, and forks there: every child
+    /// resumes inside that call with the application already built, sharing it
+    /// copy-on-write, and a recycled child costs a `fork()` rather than a
+    /// bootstrap.
+    pub preboot: bool,
     /// Front controller filename, for a child resolving its own requests.
     pub index: String,
     /// How a self-serving child turns paths into scripts.
@@ -107,16 +116,31 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
     let _ = std::fs::remove_file(&config.socket_path);
     let listener = UnixListener::bind(&config.socket_path)?;
 
-    for _ in 0..config.children {
-        spawn_child(&listener, &config)?;
-    }
     tracing::info!(
         isolation = config.isolation.name(),
         children = config.children,
         requests_per_child = config.requests_per_child,
+        preboot = config.preboot,
         socket = %config.socket_path.display(),
         "zygote ready"
     );
+
+    if config.preboot && config.isolation.needs_worker_script() {
+        // The zygote runs the worker script itself. PHP boots the application
+        // and asks for its first request, and the pool is forked from inside
+        // that call — see `preboot`. The zygote never returns from it, so
+        // anything reaching the line below is a child whose loop has ended.
+        let code = crate::child::serve(&listener, &config);
+        // `_exit`, not `exit`, for the same reason `spawn_child` uses it: a
+        // child must not run atexit handlers or PHP's module shutdown, which
+        // belong to the process that started the engine.
+        // SAFETY: always sound; terminates this process immediately.
+        unsafe { libc::_exit(code) }
+    }
+
+    for _ in 0..config.children {
+        spawn_child(&listener, &config)?;
+    }
 
     supervise(&listener, &config)
 }

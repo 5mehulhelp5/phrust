@@ -429,3 +429,31 @@ yet found. All of it is confined to `requests_per_child != 1`.
   returns under 50,000 bytes, if the two return different sizes, or if either
   reports `unreset` ≠ 0 — a server that leaks the request boundary is merely
   faster at being wrong.
+
+### `pool.preboot`: boot the application in the zygote, fork the pool into it
+
+- Worker mode boots the application once **per child**, so N workers hold N
+  copies of the container and a recycled child rebuilds it from scratch —
+  measured at 1.1–1.2 s for Magento. With `pool.preboot` the zygote runs the
+  worker script itself and forks the pool at the point PHP first asks for a
+  request, which is after the application is built and before any request state
+  exists. Every child resumes inside that call, sharing the application
+  copy-on-write.
+- **Recycling gets about twice as cheap**, which is the point. mcube recycles a
+  worker every `MCUBE_MAX_REQUESTS` requests to bound how many customers one
+  undetected state leak can reach. At twenty times the default isolation
+  (recycle every 50): 317 req/s plain against **735 with preboot**, ranges
+  disjoint. Retained throughput goes from 32% to 61%.
+- Memory: Σ PSS at 8 workers falls from 151 MB to 130 MB, and the marginal cost
+  of a worker from 12.3 MB to 8.6 MB. Smaller than forking a warm heap suggests,
+  because PHP refcounts every object header it touches and so dirties shared
+  pages just by reading the container — v1 spec §15's stated risk, confirmed.
+  At one worker preboot is slightly worse; it pays from about four up.
+- **Off by default, and not yet safe to recommend.** It subjects a worker script
+  to the boot script's no-network-connections rule, and phrust's fd-hygiene
+  diagnostic wraps only the boot script — nothing will warn you. Extending it is
+  required before this can be a default.
+- Also fixed a test that lied about its own name: `every_field_can_be_set`
+  covered neither `pool.direct` nor `pool.preboot`.
+- Documented in [worker mode](docs/worker-mode.md#pre-booting-the-zygote) and
+  [benchmarks](docs/benchmarks.md).

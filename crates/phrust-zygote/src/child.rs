@@ -68,11 +68,16 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
     let keep = Rc::clone(&alive);
     let outgoing = Rc::clone(&held);
     let keep_out = Rc::clone(&alive);
+    let mut fork_here = crate::preboot::Once::new(config.preboot);
+    let pool_size = config.children;
 
     let result = phrust_php::run_worker(
         &script,
         move || {
             loop {
+                if fork_here.take() {
+                    let crate::preboot::Role::Child = crate::preboot::fork_pool_here(pool_size);
+                }
                 if limit != 0 && counter.get() >= limit {
                     return None;
                 }
@@ -255,11 +260,20 @@ fn serve_worker(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
     let incoming = Rc::clone(&stream);
     let counter = Rc::clone(&served);
     let outgoing = Rc::clone(&stream);
+    // The first call to this request source is the boot boundary: PHP has
+    // built the application and is asking for work for the first time.
+    let mut fork_here = crate::preboot::Once::new(config.preboot);
+    let pool_size = config.children;
 
     let result = phrust_php::run_worker(
         &script,
         move || {
             loop {
+                if fork_here.take() {
+                    // Returns only in a child; the zygote stays in there and
+                    // forks replacements for the life of the process.
+                    let crate::preboot::Role::Child = crate::preboot::fork_pool_here(pool_size);
+                }
                 if limit != 0 && counter.get() >= limit {
                     return None;
                 }

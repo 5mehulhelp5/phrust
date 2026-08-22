@@ -42,12 +42,19 @@ is worth trusting:
 | **Symfony** | Proven. `symfony_worker.rs` runs a real Symfony install in worker mode and checks that session isolation and authorization still hold. Measured at about 3× request-cycle. |
 | **Laravel** | Proven. `laravel_worker.rs` runs a real Laravel install in worker mode and checks two users' sessions stay separate across interleaved requests. |
 | **WordPress** | No recipe, deliberately. Worker mode was built for it and measured: pages come back 200 with the right title and silently missing their stylesheets. Runs perfectly under request-cycle. [Why](worker-mode.md#wordpress-why-there-is-no-recipe). |
-| **Magento** | No recipe. Runs unchanged in request-cycle. In worker mode its shared request object serves every URL the first URL's page, with 200 — [measured](worker-mode.md#magento-why-there-is-no-recipe). |
+| **Magento** | Runs unchanged in request-cycle. Worker mode needs a recipe that resets Magento's container per request; a naive worker serves every URL the first URL's page with 200. One that works exists — see [Magento in worker mode](worker-mode.md#magento-why-there-is-no-recipe) — and phrust runs it at about 7× request-cycle. phrust does not ship it. |
 
 Where the table says proven, a test in this repository runs that framework in
 worker mode against a real installation and checks its own defences still hold.
 Where it says no recipe, worker mode was tried and the result is recorded rather
 than shipped.
+
+The Magento row is the one to read carefully, because "phrust does not ship it"
+is not the same as "it cannot be done". Worker mode asks the application to
+reset its own state between requests, and for Magento that means feeding
+Magento's own `Resetter` every object its container builds. That is application
+work, not server work — which is why the answer came from an application rather
+than from here.
 
 Framework guides, with measured numbers and troubleshooting:
 

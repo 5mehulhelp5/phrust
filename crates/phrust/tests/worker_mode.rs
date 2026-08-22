@@ -779,3 +779,72 @@ fn the_worker_marker_is_set_before_the_loop_starts() {
     assert_eq!(status, 200, "the boot guard refused; body {body:?}");
     assert!(body.contains("booted=ok"), "got {body:?}");
 }
+
+#[test]
+fn prebooting_shares_one_booted_application_across_every_child() {
+    // Worker mode without this boots the application once *per child*: four
+    // workers mean four independent copies of the container, and a recycled
+    // child pays the whole bootstrap again. That is what a threaded server has
+    // to do, and it is not what a forking one has to do.
+    //
+    // With --preboot the zygote runs the worker script itself, up to the point
+    // where it first asks for a request, and forks there. Every child resumes
+    // inside that call with the application already built and shared
+    // copy-on-write.
+    //
+    // The observable difference is the boot id: computed once, above the loop,
+    // it is now identical in every child rather than distinct per child.
+    const CHILDREN: usize = 4;
+    let port = 18276;
+
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/worker.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/worker.php"),
+            "--mode",
+            "worker",
+            "--preboot",
+            "true",
+            "--children",
+            &CHILDREN.to_string(),
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let responses: Vec<(u16, String)> = (0..32).map(|_| get(port)).collect();
+    server.kill().ok();
+    server.wait().ok();
+
+    for (status, body) in &responses {
+        assert_eq!(*status, 200, "body {body:?}");
+    }
+
+    let boots: std::collections::HashSet<&str> = responses
+        .iter()
+        .map(|(_, body)| worker_field(body, "boot_id"))
+        .collect();
+    let pids: std::collections::HashSet<&str> = responses
+        .iter()
+        .map(|(_, body)| worker_field(body, "pid"))
+        .collect();
+
+    assert_eq!(
+        boots.len(),
+        1,
+        "every child must serve from the zygote's single boot, saw {boots:?}"
+    );
+    assert!(
+        pids.len() > 1,
+        "the requests have to be spread over several children for this to mean \
+         anything, saw {pids:?}"
+    );
+}

@@ -75,6 +75,10 @@ enum Command {
         /// Worker mode only.
         #[arg(long)]
         direct: Option<bool>,
+        /// Boot the worker script in the zygote and fork children into it.
+        /// Worker mode only.
+        #[arg(long)]
+        preboot: Option<bool>,
         /// Isolation model: "worker" (the application boots once and loops),
         /// "request-cycle" (php-fpm's model, the default), or
         /// "fork-per-request" (a child forked from a warm zygote).
@@ -108,6 +112,9 @@ enum Command {
         /// Address each child binds itself, with SO_REUSEPORT.
         #[arg(long)]
         direct_listen: Option<SocketAddr>,
+        /// Boot the worker script here and fork children into it.
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = false)]
+        preboot: bool,
         /// Front controller inside the document root.
         #[arg(long, default_value = "index.php")]
         index: String,
@@ -161,6 +168,7 @@ fn main() {
             ini,
             isolation,
             direct_listen,
+            preboot,
             index,
             discover,
             static_files,
@@ -184,6 +192,7 @@ fn main() {
                 docroot,
                 socket_path: socket,
                 direct_listen,
+                preboot,
                 index,
                 routing: phrust_master::Routing {
                     discover,
@@ -221,6 +230,7 @@ fn main() {
             requests_per_child,
             mode,
             direct,
+            preboot,
         } => {
             let mut settings = match &config {
                 Some(path) => match Config::load(path) {
@@ -269,6 +279,9 @@ fn main() {
             if let Some(direct) = direct {
                 settings.pool.direct = direct;
             }
+            if let Some(preboot) = preboot {
+                settings.pool.preboot = preboot;
+            }
             if let Some(mode) = mode {
                 settings.pool.mode = match mode.parse::<Isolation>() {
                     Ok(isolation) => isolation,
@@ -304,6 +317,15 @@ fn serve(settings: Config) {
         tracing::warn!(
             mode = isolation.name(),
             "pool.direct only applies to worker mode; the master will serve"
+        );
+    }
+    // Same shape as direct: only worker mode has a script to pre-boot. Under
+    // fork-per-request the zygote already boots, via the boot script.
+    let preboot = settings.pool.preboot && isolation == Isolation::Worker;
+    if settings.pool.preboot && !preboot {
+        tracing::warn!(
+            mode = isolation.name(),
+            "pool.preboot only applies to worker mode; ignoring"
         );
     }
 
@@ -364,6 +386,10 @@ fn serve(settings: Config) {
     if direct {
         args.push("--direct-listen".into());
         args.push(listen.to_string().into());
+    }
+    if preboot {
+        args.push("--preboot".into());
+        args.push("true".into());
     }
     if let Some(worker) = &settings.php.worker {
         args.push("--worker".into());

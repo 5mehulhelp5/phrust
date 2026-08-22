@@ -387,6 +387,53 @@ proxy in front of it.
 These bounds are pinned by tests in `crates/phrust-zygote/src/direct.rs`,
 including two that drip-feed a request and assert the child is released early.
 
+## Pre-booting the zygote
+
+```toml
+[pool]
+mode    = "worker"
+preboot = true
+```
+
+Worker mode boots the application once per child. Four workers hold four copies
+of the container, and a child recycled for isolation pays the whole bootstrap
+again — on Magento, about 1.2 seconds of a worker being unavailable, repeatedly.
+
+With `preboot`, the zygote runs the worker script itself. PHP builds the
+application and calls `phrust_handle_request()` for the first time, which is
+exactly the moment the application is ready and no request state exists yet. The
+pool is forked from inside that call, so every child resumes there with the
+application already built and shared copy-on-write.
+
+| | plain | preboot |
+|---|---|---|
+| Σ PSS, 8 workers | 151 MB | **130 MB** |
+| per added worker | 12.3 MB | **8.6 MB** |
+| recycle every 1000 | 1001 req/s | 1199 req/s |
+| recycle every 50 | 317 req/s | **735 req/s** |
+
+The last row is the point. Recycling is a security control — it bounds how many
+requests one undetected state leak can reach — and on a server that cannot fork,
+tightening it is paid for in bootstraps. Here it costs about half as much.
+
+The memory saving is real and smaller than forking suggests: PHP refcounts every
+object header it touches, so a worker dirties shared pages just by reading the
+container. At one worker preboot is slightly *worse*, because the zygote holds a
+copy nothing shares; it pays from about four workers up.
+
+### What it asks of the worker script
+
+**The same rule a boot script has: do not open a network connection.** Every
+child inherits the zygote's open descriptors, so one database or Redis socket
+opened above the loop is shared by all of them, and several processes writing
+into one connection interleave their bytes — corruption that reads as a database
+bug rather than a server bug.
+
+This is why `preboot` is off by default. phrust's file-descriptor diagnostic
+currently snapshots `/proc/self/fd` around the *boot* script only; it does not
+yet cover a pre-booted worker script, so nothing will warn you. Until it does,
+turn this on only for a worker script you have read.
+
 ## Choosing a model
 
 | | app rebuilt per request | needs from the application |

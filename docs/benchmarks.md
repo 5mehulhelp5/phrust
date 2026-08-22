@@ -975,3 +975,76 @@ and Magento, the workload this project exists for, is the second kind.
   remains between them is not throughput: a crashing worker takes down one
   phrust child and one request, where FrankenPHP's workers are threads in one
   process.
+
+## 2026-08-22 — what pre-booting the zygote is worth
+
+Worker mode boots the application once *per child*: four workers hold four
+independent copies of the container, and a child recycled for isolation pays the
+whole bootstrap again. Measured here, a Magento boot is **1.1–1.2 s**. A threaded
+server has no choice about this, because it cannot `fork()`.
+
+`pool.preboot` has the zygote run the worker script itself and fork the pool at
+the point PHP first asks for a request — after the application is built, before
+any request state exists. Every child resumes inside that call with the
+application shared copy-on-write, and a recycle becomes a `fork()` rather than a
+boot.
+
+### Memory: a real but modest saving
+
+Σ PSS, which attributes a shared page once. mcube on Magento 2.4.9, FrankenPHP's
+`num_threads` matched to its worker count so its fixed pool does not distort the
+per-worker figure.
+
+| workers | FrankenPHP | phrust | phrust + preboot |
+|---|---|---|---|
+| 1 | 140 MB | 65 MB | 70 MB |
+| 2 | 155 MB | 77 MB | 78 MB |
+| 4 | 184 MB | 102 MB | **92 MB** |
+| 8 | 241 MB | 151 MB | **130 MB** |
+
+Marginal cost per added worker: **14.4 MB** FrankenPHP, **12.3 MB** phrust,
+**8.6 MB** with preboot — about a 30% cut, not the near-zero that forking a warm
+heap suggests. PHP refcounts every object header it touches, so a worker dirties
+shared pages simply by reading the container. This is v1 spec §15's "copy-on-write
+sharing eroded by PHP writing to shared pages (refcounts)", and it is the ceiling
+on this technique.
+
+Note preboot is *worse* at one worker (70 against 65): the zygote holds a copy
+that nothing shares. It breaks even around two workers and pays from four up.
+
+### Recycling: the result that matters
+
+mcube recycles a worker every `MCUBE_MAX_REQUESTS` requests as a security
+control — it bounds how many customers one undetected isolation failure can
+reach. Tightening it is therefore a safety decision, and on any server that
+cannot fork it is paid for in bootstraps.
+
+Four workers, `oha -c 8`, three rounds each:
+
+| | recycle every 1000 | recycle every 50 | throughput retained |
+|---|---|---|---|
+| phrust, plain | 1001 req/s | 317 req/s | 32% |
+| phrust, **preboot** | 1199 req/s | **735 req/s** | **61%** |
+
+At twenty times the isolation, pre-booting is **2.3× faster**, and the two
+ranges do not overlap (plain 270–355, preboot 652–903).
+
+That is the argument for a forking server stated as a number: **asking for more
+isolation costs about half as much.** It does not become free — a fork into a
+~130 MB heap is not nothing, and the child still re-runs whatever its worker
+script does above the loop — but the difference between keeping 32% and keeping
+61% of throughput is the difference between a security control you can afford and
+one you cannot.
+
+### Caveats
+
+- **Off by default, and not yet safe to recommend.** Pre-booting subjects a
+  worker script to the boot script's rule: it must not open a network
+  connection, because every child would then share that socket and their
+  protocol streams would interleave. phrust's fd-hygiene check currently wraps
+  only the boot script. Extending it to the pre-booted worker script is required
+  before this is a default.
+- One machine, three rounds, one warm URL. The recycling gap is large and the
+  ranges are disjoint; the memory figures are single runs per point.
+- The "no recycling" ceiling arm aborted on a port that had not been released,
+  so the upper bound is not measured here.

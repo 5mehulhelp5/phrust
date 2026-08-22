@@ -176,6 +176,18 @@ pub struct Pool {
     /// more than two cores while the children idled a quarter of the time.
     #[serde(default)]
     pub direct: bool,
+    /// Boot the worker script in the zygote and fork children into it.
+    ///
+    /// Worker mode otherwise boots the application once per child, so N workers
+    /// hold N copies of the container and a recycled child rebuilds it from
+    /// scratch. Booting once in the zygote and forking there gives every child
+    /// the same application copy-on-write, and turns a recycle into a fork.
+    ///
+    /// Off by default: it makes the worker script subject to the same rule as a
+    /// boot script — it must not open a network connection, because every child
+    /// would then share that one socket.
+    #[serde(default)]
+    pub preboot: bool,
 }
 
 fn deserialize_isolation<'de, D>(deserializer: D) -> Result<Isolation, D::Error>
@@ -269,6 +281,7 @@ impl Default for Pool {
             requests_per_child: None,
             mode: Isolation::default(),
             direct: false,
+            preboot: false,
         }
     }
 }
@@ -410,6 +423,8 @@ mod tests {
             children = 16
             requests_per_child = 500
             mode = "fork-per-request"
+            direct = true
+            preboot = true
             "#,
         )
         .expect("parses");
@@ -423,6 +438,11 @@ mod tests {
         assert_eq!(config.pool.mode, Isolation::ForkPerRequest);
         assert_eq!(config.pool.children, 16);
         assert_eq!(config.pool.requests_per_child(), 500);
+        // Both of these were missing while the test was called
+        // "every field can be set", so neither was covered by the name that
+        // claimed to cover them.
+        assert!(config.pool.direct);
+        assert!(config.pool.preboot);
     }
 
     #[test]
