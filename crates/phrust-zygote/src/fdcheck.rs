@@ -27,8 +27,14 @@ pub(crate) fn open_descriptors() -> BTreeMap<i32, String> {
     descriptors
 }
 
-/// Describes the sockets a boot script opened, or `None` if it opened none.
+/// Describes the sockets a script opened, or `None` if it opened none.
+///
+/// `role` names the script in the report, because the same hazard now arises in
+/// two places: a boot script under `fork-per-request`, and a pre-booted worker
+/// script under `worker`. An operator reading "the boot script left sockets
+/// open" while looking at a worker script has been told the wrong thing.
 pub(crate) fn sockets_opened_between(
+    role: &str,
     before: &BTreeMap<i32, String>,
     after: &BTreeMap<i32, String>,
 ) -> Option<String> {
@@ -42,9 +48,8 @@ pub(crate) fn sockets_opened_between(
         return None;
     }
 
-    let mut report = String::from(
-        "the boot script left sockets open, which every forked child would \
-         share:\n",
+    let mut report = format!(
+        "the {role} left sockets open, which every forked child would share:\n"
     );
     for (fd, target) in opened {
         let inode = target
@@ -56,8 +61,9 @@ pub(crate) fn sockets_opened_between(
         }
     }
     report.push_str(
-        "Open connections after forking, not during the boot script: children \
-         sharing one socket interleave their writes and corrupt the protocol.",
+        "Open connections after forking, not while the application is being \
+         built: children sharing one socket interleave their writes and corrupt \
+         the protocol.",
     );
     Some(report)
 }
@@ -133,7 +139,8 @@ mod tests {
             (4, "/var/log/app.log".to_owned()),
             (5, "socket:[999999]".to_owned()),
         ]);
-        let report = sockets_opened_between(&before, &after).expect("a socket was opened");
+        let report =
+            sockets_opened_between("boot script", &before, &after).expect("a socket was opened");
         assert!(report.contains("fd 5"), "{report}");
         assert!(!report.contains("fd 4"), "files are not the hazard: {report}");
     }
@@ -145,6 +152,6 @@ mod tests {
             (3, "socket:[1]".to_owned()),
             (4, "/var/log/app.log".to_owned()),
         ]);
-        assert!(sockets_opened_between(&before, &after).is_none());
+        assert!(sockets_opened_between("boot script", &before, &after).is_none());
     }
 }

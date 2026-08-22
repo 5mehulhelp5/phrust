@@ -213,7 +213,7 @@ fn prepare_children(
         }
 
         // Refuse to serve rather than let every child share one connection.
-        if let Some(report) = crate::fdcheck::sockets_opened_between(&before, &after) {
+        if let Some(report) = crate::fdcheck::sockets_opened_between("boot script", &before, &after) {
             return Err(ZygoteError::BootOpenedSockets(report));
         }
     }

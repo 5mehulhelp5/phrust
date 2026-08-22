@@ -259,13 +259,16 @@ fn worker_mode_without_a_worker_script_says_so() {
         std::thread::sleep(Duration::from_millis(50));
     }
 
+    // Kill BEFORE reading. `read_to_string` waits for EOF, and a process that
+    // is still running never sends one — so if this refusal ever regressed,
+    // reading first would hang the suite instead of failing it.
+    server.kill().ok();
+    server.wait().ok();
     let mut stderr = String::new();
     if let Some(pipe) = server.stderr.as_mut() {
         use std::io::Read;
         let _ = pipe.read_to_string(&mut stderr);
     }
-    server.kill().ok();
-    server.wait().ok();
 
     assert!(exited.is_some(), "worker mode without a script must not start serving");
     assert!(
@@ -846,5 +849,62 @@ fn prebooting_shares_one_booted_application_across_every_child() {
         pids.len() > 1,
         "the requests have to be spread over several children for this to mean \
          anything, saw {pids:?}"
+    );
+}
+
+#[test]
+fn prebooting_refuses_a_worker_script_that_opened_a_socket() {
+    // Pre-booting subjects a worker script to the boot script's rule: a socket
+    // opened above the loop is opened once in the zygote and inherited by every
+    // child, so several processes write into one connection and interleave
+    // their bytes. The symptom looks like a database fault, not a server one,
+    // which is why this refuses to start rather than warning.
+    let port = 18277;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/socket-at-boot.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/socket-at-boot.php"),
+            "--mode",
+            "worker",
+            "--preboot",
+            "true",
+            "--children",
+            "2",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut exited = None;
+    while Instant::now() < deadline {
+        if let Some(status) = server.try_wait().expect("try_wait") {
+            exited = Some(status);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Kill first: see the note in the test above.
+    server.kill().ok();
+    server.wait().ok();
+    let mut stderr = String::new();
+    if let Some(pipe) = server.stderr.as_mut() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+
+    assert!(
+        exited.is_some(),
+        "a pre-booted worker that opened a socket must not start serving:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("socket"),
+        "the refusal must name what it found:\n{stderr}"
     );
 }

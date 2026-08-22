@@ -105,6 +105,21 @@ impl Supervisor {
                 continue;
             };
 
+            if status.code() == Some(phrust_zygote::EXIT_REFUSED) {
+                // The zygote refused to start, and it will refuse again for the
+                // same reason. Restarting would spin, printing the same message
+                // forever while the server answered 502 to everything — which
+                // is how a configuration mistake becomes an outage that looks
+                // like a crash loop.
+                tracing::error!(
+                    "zygote refused to start; not restarting. The reason is \
+                     above this line."
+                );
+                self.terminate_group();
+                let _ = std::fs::remove_file(&self.socket);
+                std::process::exit(phrust_zygote::EXIT_REFUSED);
+            }
+
             tracing::error!(%status, "zygote died; restarting");
             // Its children outlived it. They can never serve another request -
             // the new zygote binds a new socket - so they would sit there

@@ -6,6 +6,14 @@ mod direct;
 mod fdcheck;
 mod isolation;
 mod preboot;
+
+/// Exit code for a zygote that refused to start because the configuration is
+/// wrong, rather than because something went wrong.
+///
+/// `EX_CONFIG` from sysexits(3). The distinction matters to the supervisor: a
+/// crash is worth restarting and a refusal is not, because it will refuse again
+/// and the server would spin, logging the same message forever.
+pub const EXIT_REFUSED: i32 = 78;
 mod process;
 mod zygote;
 

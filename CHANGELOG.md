@@ -457,3 +457,25 @@ yet found. All of it is confined to `requests_per_child != 1`.
   covered neither `pool.direct` nor `pool.preboot`.
 - Documented in [worker mode](docs/worker-mode.md#pre-booting-the-zygote) and
   [benchmarks](docs/benchmarks.md).
+
+### File-descriptor hygiene covers a pre-booted worker script
+
+- `pool.preboot` subjects a worker script to the boot script's rule — a socket
+  opened above the loop is opened once in the zygote and inherited by every
+  child, and several processes writing into one connection interleave their
+  bytes. The zygote now snapshots `/proc/self/fd` immediately before the worker
+  script runs and compares at the fork point, refusing to serve if a socket
+  appeared. The report names the descriptor and what it is connected to.
+- The snapshot is taken just before the script executes rather than earlier,
+  because phrust opens descriptors of its own in between — the cloned listener,
+  the bound TCP socket — and those read as the script's otherwise. That was a
+  false positive the first implementation produced.
+- **A refusal now exits `78` (`EX_CONFIG`) and the supervisor treats it as
+  final.** It previously restarted the zygote unconditionally, so a
+  deterministic refusal spun forever: the same message repeating while every
+  request answered 502. A configuration mistake should not present as a crash
+  loop.
+- Two refusal tests could hang rather than fail. Both read the server's stderr
+  with `read_to_string`, which waits for EOF, while the process was still
+  running — so a regression in either refusal would have hung the suite instead
+  of failing it. They kill first, then read.

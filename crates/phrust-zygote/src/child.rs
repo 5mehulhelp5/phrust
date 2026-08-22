@@ -71,6 +71,13 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
     let mut fork_here = crate::preboot::Once::new(config.preboot);
     let pool_size = config.children;
 
+    // Taken here, not earlier: everything phrust opens for itself — this
+    // listener, its clone — must be on the `before` side, or phrust's own
+    // descriptors read as ones the worker script opened.
+    if config.preboot {
+        crate::preboot::snapshot_before_boot();
+    }
+
     let result = phrust_php::run_worker(
         &script,
         move || {
@@ -264,6 +271,13 @@ fn serve_worker(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
     // built the application and is asking for work for the first time.
     let mut fork_here = crate::preboot::Once::new(config.preboot);
     let pool_size = config.children;
+
+    // Taken here, not earlier: everything phrust opens for itself — this
+    // listener, its clone — must be on the `before` side, or phrust's own
+    // descriptors read as ones the worker script opened.
+    if config.preboot {
+        crate::preboot::snapshot_before_boot();
+    }
 
     let result = phrust_php::run_worker(
         &script,

@@ -429,10 +429,26 @@ opened above the loop is shared by all of them, and several processes writing
 into one connection interleave their bytes — corruption that reads as a database
 bug rather than a server bug.
 
-This is why `preboot` is off by default. phrust's file-descriptor diagnostic
-currently snapshots `/proc/self/fd` around the *boot* script only; it does not
-yet cover a pre-booted worker script, so nothing will warn you. Until it does,
-turn this on only for a worker script you have read.
+phrust checks this. The zygote snapshots `/proc/self/fd` immediately before the
+worker script runs and compares at the fork point — which is the only moment the
+question is answerable and still actionable, because the application is built
+and nothing has forked yet. If a socket appeared it **refuses to serve**, naming
+the descriptor and resolving it against `/proc/net/{tcp,tcp6,unix}` so the
+message says what is connected:
+
+```
+phrust refusing to serve: the pre-booted worker script left sockets open,
+which every forked child would share:
+  fd 12: socket:[52418] - TCP 127.0.0.1:6379
+```
+
+A refusal exits with `78` (`EX_CONFIG`), and the supervisor treats that as
+final rather than restarting — a configuration mistake that restarts forever is
+an outage that looks like a crash loop.
+
+`preboot` remains off by default even so. The diagnostic catches a socket left
+open; it cannot catch every way an application might assume it is alone in its
+process.
 
 ## Choosing a model
 

@@ -24,7 +24,53 @@
 //! socket and their protocol streams would interleave. This is why the option
 //! is off by default.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::time::Duration;
+
+thread_local! {
+    /// The zygote's open descriptors before it ran the worker script.
+    ///
+    /// Taken in `zygote::run` and compared at the fork point, which is the only
+    /// moment that means anything: the application has finished building and
+    /// nothing has forked yet.
+    static BEFORE_BOOT: RefCell<Option<BTreeMap<i32, String>>> =
+        const { RefCell::new(None) };
+}
+
+/// Records what the zygote had open before the worker script was executed.
+pub(crate) fn snapshot_before_boot() {
+    let open = crate::fdcheck::open_descriptors();
+    BEFORE_BOOT.with(|before| *before.borrow_mut() = Some(open));
+}
+
+/// Refuses to fork if building the application opened a socket.
+///
+/// A pre-booted worker script inherits the boot script's rule, and for the same
+/// reason: every child would receive that one descriptor, and several processes
+/// writing into one connection interleave their bytes. The symptom reads as a
+/// database fault rather than a server one, which is exactly why this refuses
+/// rather than warning.
+///
+/// Refusing here means exiting: by this point the zygote is several frames
+/// inside PHP, with no caller left that could return an error.
+fn refuse_if_boot_opened_sockets() {
+    let before = BEFORE_BOOT.with(|before| before.borrow_mut().take());
+    let Some(before) = before else {
+        // No snapshot: preboot was not entered through `zygote::run`, so there
+        // is nothing to compare against and nothing to claim.
+        return;
+    };
+    let after = crate::fdcheck::open_descriptors();
+    if let Some(report) =
+        crate::fdcheck::sockets_opened_between("pre-booted worker script", &before, &after)
+    {
+        eprintln!("phrust refusing to serve: {report}");
+        // A refusal, not a crash: the supervisor must not restart this.
+        // SAFETY: always sound; terminates this process immediately.
+        unsafe { libc::_exit(crate::EXIT_REFUSED) }
+    }
+}
 
 /// Which side of the fork a process is on.
 ///
@@ -42,6 +88,10 @@ pub(crate) enum Role {
 /// the process: it waits for a child to exit and forks a replacement, which is
 /// what makes a recycle cost a fork rather than a boot.
 pub(crate) fn fork_pool_here(children: usize) -> Role {
+    // Before anything is forked, and after the application is built: the only
+    // point at which this question can be asked and still be actionable.
+    refuse_if_boot_opened_sockets();
+
     let zygote = std::process::id();
 
     for _ in 0..children {
