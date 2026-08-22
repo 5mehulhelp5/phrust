@@ -495,17 +495,7 @@ pub(crate) fn serve_without_php(
     };
 
     match resolve(docroot, &request.path, index, routing) {
-        Resolution::Script {
-            path,
-            script_name,
-            path_info,
-            query,
-        } => Some(Resolution::Script {
-            path,
-            script_name,
-            path_info,
-            query,
-        }),
+        script @ Resolution::Script { .. } => Some(script),
         Resolution::Static { path } => {
             match std::fs::read(&path) {
                 Ok(bytes) => {

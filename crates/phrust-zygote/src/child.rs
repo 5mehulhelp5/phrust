@@ -151,6 +151,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                         script_name,
                         path_info,
                         query,
+                        ..
                     }) => (path, script_name, path_info, query),
                     // Answered without PHP; if the client is done, drop it.
                     _ => {

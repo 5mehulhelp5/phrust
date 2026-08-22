@@ -10,5 +10,5 @@
 mod resolve;
 mod statics;
 
-pub use resolve::{Fallback, Resolution, Routing, resolve};
+pub use resolve::{Fallback, Origin, Resolution, Routing, resolve};
 pub use statics::content_type;

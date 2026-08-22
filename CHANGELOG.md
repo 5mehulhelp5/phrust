@@ -395,3 +395,18 @@ yet found. All of it is confined to `requests_per_child != 1`.
   not pin one ini across servers, it is one warm URL, the spread is wide, and
   `unreset: 0` has been sampled rather than soaked.
 - `bench/mcube.sh` runs it against any store via `MCUBE_ROOT`.
+
+### Isolation soaked, and routing now records why it chose a script
+
+- The 7.4× resident-worker result was checked against a soak rather than a
+  sample: eight rounds of sustained load across four URLs, one worker.
+  `unreset` was **0 on every sample**, tracked instances stable at 306, held
+  memory pinned to its floor at 16 MB, and the URL set re-verified *after* each
+  load burst — correct-then-degrading is how WordPress failed, and a throughput
+  harness cannot see it. `bench/mcube-soak.sh`.
+- `Resolution::Script` now carries an `Origin`: `Docroot` for the front
+  controller or a directly addressed script, `Fallback` for one produced by a
+  routing fallback such as Magento's `static.php`. No behaviour change yet; it
+  is what lets the master tell generated-asset work from a front-controller hit
+  before it dispatches, which is the first step toward keeping asset generation
+  out of a resident worker.

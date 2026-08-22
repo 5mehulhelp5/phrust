@@ -101,6 +101,7 @@ async fn handle(
                 script_name,
                 path_info,
                 query,
+                ..
             } => (path.display().to_string(), script_name, path_info, query),
         },
     };
