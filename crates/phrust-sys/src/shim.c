@@ -47,7 +47,22 @@ PHP_FUNCTION(phrust_handle_request)
         Z_PARAM_FUNC(fci, fcc)
     ZEND_PARSE_PARAMETERS_END();
 
-    if (!phrust_rs_worker_next_request()) {
+    int next = phrust_rs_worker_next_request();
+    if (next < 0) {
+        /* Called outside worker mode. Returning false here would end the
+         * script's loop before its first iteration and hand the client a blank
+         * 200 with nothing logged, which is how a misconfigured mode used to
+         * present. An application that must be resident — a Magento worker,
+         * say — needs to fail loudly instead. */
+        zend_throw_error(
+            NULL,
+            "phrust_handle_request() requires worker mode; this process is not "
+            "running a worker script. Start phrust with --mode worker --worker "
+            "<script>, or check $_SERVER['PHRUST_WORKER']."
+        );
+        RETURN_THROWS();
+    }
+    if (next == 0) {
         /* No more work: the child is retiring. */
         RETURN_FALSE;
     }

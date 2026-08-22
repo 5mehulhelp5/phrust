@@ -494,6 +494,17 @@ struct WorkerBridge {
 /// Called only by the C shim, from inside a worker script.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
+    // Three outcomes, not two. "No bridge installed" means the script called
+    // phrust_handle_request() outside worker mode, which is a configuration
+    // error and must be said out loud; "bridge, but no more work" means the
+    // child is retiring, which is the loop ending normally. Collapsing them
+    // into one `false` made the first look like the second: the loop body
+    // never ran, the script fell off its end, and the client got a blank 200.
+    let installed = WORKER.with(|worker| worker.borrow().is_some());
+    if !installed {
+        return -1;
+    }
+
     let info = WORKER.with(|worker| {
         worker
             .borrow_mut()

@@ -241,6 +241,29 @@ not a recipe and must not be pointed at a production store.**
 pages. Any future recipe has to pass that *and* hold memory flat before it can be
 believed.
 
+## Telling whether you are in worker mode
+
+`function_exists('phrust_handle_request')` does not answer this. The function is
+registered by the extension in every mode, so it exists under `request-cycle`
+too — the same trap FrankenPHP has with `frankenphp_handle_request()`.
+
+phrust sets `$_SERVER['PHRUST_WORKER']` to `"1"`, and only in worker mode. An
+application that must be resident can refuse to boot otherwise:
+
+```php
+if (($_SERVER['PHRUST_WORKER'] ?? null) !== '1') {
+    http_response_code(500);
+    echo "This application must run under phrust worker mode\n";
+    return;
+}
+```
+
+Calling `phrust_handle_request()` outside worker mode now throws an `Error`
+naming the problem. It used to return `false`, which ended the script's loop
+before its first iteration: the body never ran, the script fell off its end, and
+the client got a **blank 200** with nothing logged. An operator with a worker
+script and a misconfigured mode had no thread to pull.
+
 ## What it asks of your application
 
 Everything the request touches survives it. That is the trade: phrust stops

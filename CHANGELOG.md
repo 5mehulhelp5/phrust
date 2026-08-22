@@ -334,3 +334,19 @@ yet found. All of it is confined to `requests_per_child != 1`.
   `WeakMap` exist to solve.
 - Kept as `docs/fixtures/magento/phrust-worker-spike.php`, labelled an
   experiment, so the next attempt starts from a known position.
+
+### A worker script can tell which mode it is in
+
+- `$_SERVER['PHRUST_WORKER']` is `"1"` in worker mode and absent everywhere
+  else. There was previously no way for a script to know:
+  `function_exists('phrust_handle_request')` is true in every mode, because the
+  extension registers the function unconditionally — the same trap FrankenPHP
+  has with `frankenphp_handle_request()`. Applications that must be resident
+  refuse to boot in the wrong mode, and they need something to refuse on.
+- Calling `phrust_handle_request()` outside worker mode now **throws** instead
+  of returning `false`. Returning false ended the script's loop before its first
+  iteration, so the body never ran, the script fell off its end, and the client
+  got a **blank 200** with nothing in the log. The Rust side now distinguishes
+  "no worker bridge installed" from "this child is retiring", which had been
+  collapsed into the same `false`.
+- Documented in [worker mode](docs/worker-mode.md#telling-whether-you-are-in-worker-mode).

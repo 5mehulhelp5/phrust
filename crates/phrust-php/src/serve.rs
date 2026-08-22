@@ -118,7 +118,31 @@ pub fn serve_isolated(request: &HttpRequest, script: &Path) -> Result<Served, Ph
 
 /// Builds the PHP-facing request info and resolved script path.
 pub fn request_info(request: &HttpRequest, script: &Path) -> Result<RequestInfo, PhpError> {
-    build(request, script).map(|(info, _)| info)
+    build(request, script).map(|(mut info, _)| {
+        // The only way a worker script can tell which mode it is running under.
+        //
+        // `function_exists('phrust_handle_request')` cannot answer it: the
+        // function is registered by the extension in every mode. FrankenPHP has
+        // the identical trap with `frankenphp_handle_request()`, and the
+        // applications that care about it — a resident Magento worker, say —
+        // refuse to boot at all rather than run in the wrong one. They need
+        // something to refuse on.
+        info.server_vars
+            .push(("PHRUST_WORKER".to_owned(), "1".to_owned()));
+        info
+    })
+}
+
+/// The `$_SERVER` entries the non-worker path produces, for tests.
+///
+/// `serve` and `serve_isolated` execute PHP, so a test cannot ask them what
+/// they would have set without running an interpreter.
+#[cfg(test)]
+fn serve_vars_for_test(
+    request: &HttpRequest,
+    script: &Path,
+) -> Result<Vec<(String, String)>, PhpError> {
+    build(request, script).map(|(info, _)| info.server_vars)
 }
 
 fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), PhpError> {
@@ -195,7 +219,47 @@ fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), 
 
 #[cfg(test)]
 mod tests {
-    use super::cgi_key;
+    use super::{cgi_key, request_info, serve_vars_for_test};
+    use crate::HttpRequest;
+    use std::path::Path;
+
+    fn request() -> HttpRequest {
+        HttpRequest {
+            method: "GET".to_owned(),
+            uri: "/".to_owned(),
+            query: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            remote_addr: "127.0.0.1".to_owned(),
+            script_name: String::new(),
+            path_info: String::new(),
+        }
+    }
+
+    fn var<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        vars.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn a_worker_request_is_marked_as_one() {
+        // A worker script cannot detect worker mode any other way.
+        // `function_exists('phrust_handle_request')` is true in every mode,
+        // because the function is registered by the extension — the same trap
+        // FrankenPHP has with frankenphp_handle_request(). Without a marker, a
+        // worker script pointed at the wrong mode has nothing to refuse on.
+        let info = request_info(&request(), Path::new("/srv/app/worker.php")).expect("built");
+        assert_eq!(var(&info.server_vars, "PHRUST_WORKER"), Some("1"));
+    }
+
+    #[test]
+    fn a_non_worker_request_is_not_marked() {
+        // request-cycle and fork-per-request must not claim to be workers, or
+        // the marker means nothing.
+        let vars = serve_vars_for_test(&request(), Path::new("/srv/app/index.php")).expect("built");
+        assert_eq!(var(&vars, "PHRUST_WORKER"), None);
+    }
 
     #[test]
     fn content_headers_lose_the_http_prefix() {

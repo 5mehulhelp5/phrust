@@ -658,3 +658,87 @@ fn direct_mode_rejects_an_oversized_body_without_dying() {
         "the child died on a hostile request instead of refusing it: {after:?}"
     );
 }
+
+/// Starts a server running `script` as an ordinary handler in `mode`.
+fn start_handler(port: u16, mode: &str, script: &str) -> std::process::Child {
+    let server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace(script),
+            "--children",
+            "1",
+            "--mode",
+            mode,
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 == 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    server
+}
+
+#[test]
+fn a_worker_script_run_outside_worker_mode_says_so() {
+    // The failure this prevents is silent. phrust_handle_request() is
+    // registered in every mode, so a worker script pointed at request-cycle
+    // used to have its loop condition come back false on the first call: the
+    // body never ran, the script fell off the end, and the client got a blank
+    // 200. Nothing in the log, nothing in the response, and an operator with a
+    // worker script and a misconfigured mode had no thread to pull.
+    //
+    // FrankenPHP throws in the same situation. So does phrust now.
+    let port = 18272;
+    let mut server = start_handler(port, "request-cycle", "fixtures/worker-loop/worker.php");
+    let (status, body) = get(port);
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(
+        status, 500,
+        "expected an error, got {status} with body {body:?}"
+    );
+    assert!(
+        body.contains("worker mode"),
+        "the error must name the actual problem; got {body:?}"
+    );
+}
+
+#[test]
+fn a_worker_script_in_worker_mode_is_told_it_is_a_worker() {
+    // The marker a resident application refuses to boot without.
+    let port = 18273;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/marker.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/marker.php"),
+            "--children",
+            "1",
+            "--mode",
+            "worker",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (status, body) = get(port);
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(status, 200, "body {body:?}");
+    assert!(
+        body.contains("PHRUST_WORKER=1"),
+        "a worker must be able to see that it is one; got {body:?}"
+    );
+}
