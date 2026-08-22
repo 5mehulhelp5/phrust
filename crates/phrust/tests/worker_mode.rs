@@ -159,6 +159,24 @@ fn fork_per_request_still_works_and_still_forks() {
 
 // ── worker mode: the application stays booted ───────────────────────────────
 
+/// GETs one path, returning (status, body).
+fn get_path(port: u16, path: &str) -> (u16, String) {
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "--max-time",
+            "20",
+            "-w",
+            "\n%{http_code}",
+            &format!("http://127.0.0.1:{port}{path}"),
+        ])
+        .output()
+        .expect("curl");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    (status.trim().parse().unwrap_or(0), body.to_owned())
+}
+
 fn worker_field<'a>(body: &'a str, key: &str) -> &'a str {
     body.split_whitespace()
         .find_map(|part| part.strip_prefix(&format!("{key}=")))
@@ -906,5 +924,82 @@ fn prebooting_refuses_a_worker_script_that_opened_a_socket() {
     assert!(
         stderr.contains("socket"),
         "the refusal must name what it found:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_fallback_script_runs_outside_the_resident_worker() {
+    // Magento generates missing assets by handing the path to static.php. That
+    // is developer-mode work: it must not run inside a worker holding a booted
+    // application, which is why mcube's own FrankenPHP config routes it to
+    // classic mode deliberately.
+    //
+    // phrust could not express that — isolation was a property of the whole
+    // pool — so a missing asset reached the resident worker and got whatever
+    // the worker script decided to say. With a fallback pool the master sends
+    // it to request-cycle children instead, and the proof is that it comes back
+    // from a different process than the one serving the front controller.
+    let port = 18278;
+
+    // Through a config file, because routing fallbacks are only expressible
+    // there — which is also the route an operator takes.
+    let config_path = std::env::temp_dir().join(format!("phrust-mixed-{port}.toml"));
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"
+[server]
+listen = "127.0.0.1:{port}"
+
+[php]
+docroot = "{docroot}"
+index   = "index.php"
+worker  = "{worker}"
+
+[[routing.fallback]]
+prefix = "/static/"
+script = "static.php"
+query  = "resource"
+
+[pool]
+mode              = "worker"
+children          = 1
+fallback_children = 1
+"#,
+            docroot = workspace("fixtures/mixed/pub"),
+            worker = workspace("fixtures/mixed/worker.php"),
+        ),
+    )
+    .expect("write config");
+
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args(["serve", "--config", config_path.to_str().expect("utf-8")])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let (home_status, home) = get(port);
+    let (asset_status, asset) = get_path(port, "/static/missing.css");
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(home_status, 200, "home: {home:?}");
+    assert_eq!(asset_status, 200, "asset: {asset:?}");
+
+    assert_eq!(worker_field(&home, "who"), "worker", "home came from {home:?}");
+    assert_eq!(
+        worker_field(&asset, "who"),
+        "fallback",
+        "a missing asset must reach the fallback script, got {asset:?}"
+    );
+    assert_ne!(
+        worker_field(&home, "pid"),
+        worker_field(&asset, "pid"),
+        "the fallback must run in its own process, not inside the resident \
+         worker: home {home:?} asset {asset:?}"
     );
 }

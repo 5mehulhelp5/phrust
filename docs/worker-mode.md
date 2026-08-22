@@ -450,6 +450,44 @@ an outage that looks like a crash loop.
 open; it cannot catch every way an application might assume it is alone in its
 process.
 
+## Keeping generated assets out of the worker
+
+```toml
+[pool]
+mode              = "worker"
+children          = 4
+fallback_children = 2
+
+[[routing.fallback]]
+prefix        = "/static/"
+script        = "static.php"
+query         = "resource"
+strip_version = true
+```
+
+A routing fallback generates a file that was not on disk — Magento hands a
+missing asset to `static.php`, and missing media to `get.php`. That is
+developer-mode work, and it must not run inside a resident worker: it builds
+state in a process that never exits, and it is exactly the kind of code nobody
+audited for state discipline.
+
+`fallback_children` gives that work its own **request-cycle** pool. The master
+already resolves routing, so it knows whether a request reached a script through
+the document root or through a fallback, and sends the second kind to children
+that tear down after every request. `requests_per_child` is 1 there and not
+configurable: a generated asset is precisely the case a fresh process is for.
+
+phrust runs both pools under one master, as two zygotes. It stays one binary and
+one port, which is the whole argument for phrust on a Magento host.
+
+Worker mode only. Under the other models the entire pool already tears down
+between requests, so there is nothing to protect, and setting it logs a warning.
+
+**It does not work with `pool.direct`.** Direct mode takes the master out of the
+request path, and the master is what makes this decision. The two features are
+mutually exclusive by construction; direct mode is for deployments whose worker
+script does its own routing and needs no fallbacks.
+
 ## Choosing a model
 
 | | app rebuilt per request | needs from the application |

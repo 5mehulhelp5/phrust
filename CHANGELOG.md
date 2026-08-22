@@ -479,3 +479,25 @@ yet found. All of it is confined to `requests_per_child != 1`.
   with `read_to_string`, which waits for EOF, while the process was still
   running — so a regression in either refusal would have hung the suite instead
   of failing it. They kill first, then read.
+
+### Mixed isolation: fallback scripts get their own pool
+
+- `pool.fallback_children` runs routing fallback scripts — Magento's
+  `static.php` and `get.php` — in a second, **request-cycle** pool, so
+  generating a missing asset never happens inside a resident worker holding a
+  booted application. Until now isolation was a property of the whole pool, so
+  one phrust instance was worker *or* request-cycle and a missing asset reached
+  the worker.
+- Implemented as two zygotes under one master, which keeps it **one binary and
+  one port** — the argument for phrust on a Magento host, and what the
+  alternative design (two instances behind a router) would have given away.
+  The master already resolves routing, so it knows whether a script was reached
+  through the document root or through a fallback: that is what
+  `Resolution::Origin` was added for.
+- `requests_per_child` is 1 in the fallback pool and not configurable. A
+  generated asset is exactly the case a fresh process exists for.
+- Worker mode only; setting it under the other models warns, because they
+  already tear down between requests. **Mutually exclusive with `pool.direct`**,
+  which takes the master out of the request path and so removes the thing that
+  makes the decision.
+- Documented in [worker mode](docs/worker-mode.md#keeping-generated-assets-out-of-the-worker).

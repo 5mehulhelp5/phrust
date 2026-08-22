@@ -37,18 +37,30 @@ pub enum MasterError {
 }
 
 /// Serves HTTP/1 until the process is stopped.
-pub async fn serve(listen: SocketAddr, pool: Arc<Pool>, site: Site) -> Result<(), MasterError> {
+pub async fn serve(
+    listen: SocketAddr,
+    pool: Arc<Pool>,
+    fallback_pool: Option<Arc<Pool>>,
+    site: Site,
+) -> Result<(), MasterError> {
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(%listen, "phrust listening");
 
     loop {
         let (stream, peer) = listener.accept().await?;
         let pool = Arc::clone(&pool);
+        let fallback_pool = fallback_pool.clone();
         let site = site.clone();
         let remote_addr = peer.ip().to_string();
         tokio::spawn(async move {
             let service = service_fn(move |request| {
-                handle(request, Arc::clone(&pool), site.clone(), remote_addr.clone())
+                handle(
+                    request,
+                    Arc::clone(&pool),
+                    fallback_pool.clone(),
+                    site.clone(),
+                    remote_addr.clone(),
+                )
             });
             if let Err(error) = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
@@ -71,6 +83,7 @@ fn not_found() -> Response<Full<Bytes>> {
 async fn handle(
     request: Request<Incoming>,
     pool: Arc<Pool>,
+    fallback_pool: Option<Arc<Pool>>,
     site: Site,
     remote_addr: String,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
@@ -79,8 +92,14 @@ async fn handle(
 
     // Decide what this path means before reading a body: a static file or a
     // refusal never needs one.
-    let (script_filename, script_name, path_info, rewritten_query) = match &site.docroot {
-        None => (String::new(), String::new(), String::new(), None),
+    let (script_filename, script_name, path_info, rewritten_query, origin) = match &site.docroot {
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            None,
+            phrust_routing::Origin::Docroot,
+        ),
         Some(docroot) => match resolve(docroot, &uri, &site.index, &site.routing) {
             Resolution::NotFound => return Ok(not_found()),
             Resolution::Static { path } => {
@@ -101,8 +120,14 @@ async fn handle(
                 script_name,
                 path_info,
                 query,
-                ..
-            } => (path.display().to_string(), script_name, path_info, query),
+                origin,
+            } => (
+                path.display().to_string(),
+                script_name,
+                path_info,
+                query,
+                origin,
+            ),
         },
     };
     // A fallback script is told which path it was asked for, and Apache's
@@ -156,7 +181,14 @@ async fn handle(
         path_info,
     };
 
-    match pool.dispatch(php_request).await {
+    // A fallback script generates an asset. When a pool exists for that work it
+    // goes there, so a resident worker never builds state it cannot discard.
+    let chosen = match (origin, &fallback_pool) {
+        (phrust_routing::Origin::Fallback, Some(fallback)) => fallback,
+        _ => &pool,
+    };
+
+    match chosen.dispatch(php_request).await {
         Ok(php_response) => {
             let mut builder = Response::builder()
                 .status(StatusCode::from_u16(php_response.status).unwrap_or(StatusCode::OK));

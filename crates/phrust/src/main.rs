@@ -79,6 +79,10 @@ enum Command {
         /// Worker mode only.
         #[arg(long)]
         preboot: Option<bool>,
+        /// Children in a second, request-cycle pool that runs routing fallback
+        /// scripts. 0 disables it. Worker mode only.
+        #[arg(long)]
+        fallback_children: Option<usize>,
         /// Isolation model: "worker" (the application boots once and loops),
         /// "request-cycle" (php-fpm's model, the default), or
         /// "fork-per-request" (a child forked from a warm zygote).
@@ -231,6 +235,7 @@ fn main() {
             mode,
             direct,
             preboot,
+            fallback_children,
         } => {
             let mut settings = match &config {
                 Some(path) => match Config::load(path) {
@@ -281,6 +286,9 @@ fn main() {
             }
             if let Some(preboot) = preboot {
                 settings.pool.preboot = preboot;
+            }
+            if let Some(n) = fallback_children {
+                settings.pool.fallback_children = n;
             }
             if let Some(mode) = mode {
                 settings.pool.mode = match mode.parse::<Isolation>() {
@@ -338,6 +346,7 @@ fn serve(settings: Config) {
             .join(&index)
     });
     let socket = std::env::temp_dir().join(format!("phrust-{}.sock", std::process::id()));
+    let handler_for_fallback = handler.clone();
 
     let mut args: Vec<std::ffi::OsString> = vec![
         "zygote".into(),
@@ -411,6 +420,59 @@ fn serve(settings: Config) {
         );
     }
 
+    // A second pool, request-cycle, for routing fallback scripts. Generating an
+    // asset is developer-mode work that must not run inside a resident worker,
+    // and isolation is a property of a pool — so it needs its own pool rather
+    // than its own server. Two zygotes under one master keeps this one binary,
+    // which is the whole argument for phrust on Magento.
+    let fallback = (settings.pool.fallback_children > 0 && isolation == Isolation::Worker)
+        .then(|| {
+            let socket =
+                std::env::temp_dir().join(format!("phrust-fallback-{}.sock", std::process::id()));
+            let children = settings.pool.fallback_children;
+            let mut args: Vec<std::ffi::OsString> = vec![
+                "zygote".into(),
+                "--socket".into(),
+                socket.clone().into(),
+                "--handler".into(),
+                handler_for_fallback.clone().into(),
+                "--children".into(),
+                children.to_string().into(),
+                "--requests-per-child".into(),
+                // A generated asset is exactly the case a fresh process is for.
+                "1".into(),
+                "--isolation".into(),
+                Isolation::RequestCycle.name().into(),
+                "--index".into(),
+                index.clone().into(),
+                "--discover".into(),
+                settings.routing.discover.to_string().into(),
+                "--static-files".into(),
+                settings.routing.static_files.to_string().into(),
+            ];
+            if !settings.php.ini.is_empty() {
+                args.push("--ini".into());
+                args.push(settings.php.ini.clone().into());
+            }
+            if let Some(docroot) = &docroot {
+                args.push("--docroot".into());
+                args.push(docroot.clone().into());
+            }
+            for entry in &settings.routing.fallbacks {
+                args.push("--fallback".into());
+                args.push(entry.to_arg().into());
+            }
+            (socket, children, args)
+        });
+
+    if settings.pool.fallback_children > 0 && isolation != Isolation::Worker {
+        tracing::warn!(
+            mode = isolation.name(),
+            "pool.fallback_children only applies to worker mode; the whole pool \
+             already tears down between requests"
+        );
+    }
+
     let supervisor = Arc::new(Supervisor::new(
         std::env::current_exe().expect("current executable"),
         args,
@@ -428,6 +490,22 @@ fn serve(settings: Config) {
     std::thread::spawn(move || watcher.supervise());
 
     let pool = Arc::new(phrust_master::Pool::new(socket.clone(), children));
+
+    let fallback_pool = fallback.map(|(socket, children, args)| {
+        let supervisor = Arc::new(Supervisor::new(
+            std::env::current_exe().expect("current executable"),
+            args,
+            socket.clone(),
+        ));
+        if let Err(error) = supervisor.start() {
+            eprintln!("fallback pool: {error}");
+            std::process::exit(1);
+        }
+        let watcher = Arc::clone(&supervisor);
+        std::thread::spawn(move || watcher.supervise());
+        tracing::info!(children, "fallback pool ready (request-cycle)");
+        (supervisor, Arc::new(phrust_master::Pool::new(socket, children)))
+    });
 
     // The zygote is spawned before the runtime is built. It is a separate
     // process, so the master's threads cannot reach it - but building the
@@ -461,8 +539,16 @@ fn serve(settings: Config) {
                 .collect(),
         },
     };
-    let result = runtime.block_on(phrust_master::serve(listen, pool, site));
+    let result = runtime.block_on(phrust_master::serve(
+        listen,
+        pool,
+        fallback_pool.as_ref().map(|(_, pool)| Arc::clone(pool)),
+        site,
+    ));
 
+    if let Some((supervisor, _)) = &fallback_pool {
+        supervisor.stop();
+    }
     supervisor.stop();
 
     if let Err(error) = result {

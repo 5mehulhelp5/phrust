@@ -188,6 +188,20 @@ pub struct Pool {
     /// would then share that one socket.
     #[serde(default)]
     pub preboot: bool,
+    /// Children in a second, request-cycle pool that runs routing fallback
+    /// scripts. `0` disables it.
+    ///
+    /// A fallback script generates an asset that was not on disk — Magento's
+    /// `static.php` and `get.php`. That is developer-mode work and must not run
+    /// inside a resident worker holding a booted application: it would build
+    /// state in a process that never exits. With this set, the master sends
+    /// those requests to their own request-cycle children instead, and the
+    /// worker never sees them.
+    ///
+    /// Worker mode only. Under the other models the whole pool already tears
+    /// down between requests, so there is nothing to protect.
+    #[serde(default)]
+    pub fallback_children: usize,
 }
 
 fn deserialize_isolation<'de, D>(deserializer: D) -> Result<Isolation, D::Error>
@@ -282,6 +296,7 @@ impl Default for Pool {
             mode: Isolation::default(),
             direct: false,
             preboot: false,
+            fallback_children: 0,
         }
     }
 }
