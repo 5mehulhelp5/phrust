@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use phrust_proto::{Frame, HEADER_LEN, PhpRequest, decode, encode, payload_len};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Semaphore;
 
 /// A response assembled from a child's frames.
@@ -37,6 +38,11 @@ pub enum PoolError {
 pub struct Pool {
     socket_path: PathBuf,
     permits: Semaphore,
+    /// Children configured. Held separately because a `Semaphore` reports how
+    /// many permits are free, not how many it started with.
+    children: usize,
+    dispatched: AtomicU64,
+    failed: AtomicU64,
 }
 
 impl Pool {
@@ -49,7 +55,35 @@ impl Pool {
         Self {
             socket_path,
             permits: Semaphore::new(concurrency),
+            children: concurrency,
+            dispatched: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
         }
+    }
+
+    /// Children configured in this pool.
+    pub fn children(&self) -> usize {
+        self.children
+    }
+
+    /// Children currently serving a request.
+    ///
+    /// Equal to [`Pool::children`] means saturated: every child is busy and
+    /// further requests are waiting for a permit. That wait is invisible from
+    /// inside PHP — by the time the application runs, the waiting is over — so
+    /// this is the only place it can be observed.
+    pub fn busy(&self) -> usize {
+        self.children.saturating_sub(self.permits.available_permits())
+    }
+
+    /// Requests dispatched to this pool since it was created.
+    pub fn dispatched(&self) -> u64 {
+        self.dispatched.load(Ordering::Relaxed)
+    }
+
+    /// Dispatches that did not produce a response.
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
     }
 
     /// Sends one request to a child and collects its response.
@@ -60,8 +94,16 @@ impl Pool {
             .await
             .expect("pool semaphore is never closed");
 
+        self.dispatched.fetch_add(1, Ordering::Relaxed);
+
         // Task 13 replaces connect-per-request with a connection pool.
-        let mut stream = UnixStream::connect(&self.socket_path).await?;
+        let mut stream = match UnixStream::connect(&self.socket_path).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.failed.fetch_add(1, Ordering::Relaxed);
+                return Err(error.into());
+            }
+        };
         stream.write_all(&encode(&Frame::Request(request))).await?;
 
         let mut response = PhpResponse {

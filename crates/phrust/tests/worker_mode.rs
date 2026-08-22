@@ -1081,3 +1081,74 @@ env      = {{ PHRUST_TEST_AREA = "webapi_rest" }}
         "the two areas must be separate processes: {home:?} / {rest:?}"
     );
 }
+
+#[test]
+fn the_status_listener_reports_saturation_and_health() {
+    // You cannot operate a resident server whose queue depth is invisible. When
+    // every child is busy, a request waits — and from inside PHP that wait is
+    // over by the time anything runs, so the application cannot see it either.
+    // The server is the only thing that can report it.
+    //
+    // On its own listener rather than a path: an application owns its URL space,
+    // and filtering a status path by source IP is how a balancer's health check
+    // starts 404ing and takes every upstream out at once.
+    let port = 18281;
+    let status = 18282;
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &workspace("fixtures/worker-loop/worker.php"),
+            "--worker",
+            &workspace("fixtures/worker-loop/worker.php"),
+            "--mode",
+            "worker",
+            "--children",
+            "2",
+            "--status-listen",
+            &format!("127.0.0.1:{status}"),
+        ])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Serve a few requests so the counter has something to report.
+    for _ in 0..5 {
+        let _ = get(port);
+    }
+
+    let (health_status, health) = get_path(status, "/health");
+    let (metrics_status, metrics) = get_path(status, "/metrics");
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(health_status, 200, "health: {health:?}");
+    assert_eq!(metrics_status, 200, "metrics: {metrics:?}");
+
+    for metric in [
+        "phrust_pool_children",
+        "phrust_pool_busy",
+        "phrust_requests_total",
+        "phrust_zygote_restarts_total",
+    ] {
+        assert!(
+            metrics.contains(metric),
+            "{metric} missing from:\n{metrics}"
+        );
+    }
+    // Prometheus text format: every metric needs a HELP and a TYPE, or a
+    // scraper records it and no dashboard can say what it means.
+    assert!(
+        metrics.contains("# HELP phrust_pool_busy"),
+        "metrics must be self-describing:\n{metrics}"
+    );
+    assert!(
+        metrics.contains("phrust_pool_children 2"),
+        "the pool size must be reported, got:\n{metrics}"
+    );
+}

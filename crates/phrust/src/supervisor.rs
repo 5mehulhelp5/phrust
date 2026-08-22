@@ -9,7 +9,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long a zygote may take to boot the application and bind its socket.
@@ -27,6 +28,10 @@ pub struct Supervisor {
     socket: PathBuf,
     /// Environment for the zygote, so a pool can be told which area it serves.
     env: Vec<(String, String)>,
+    /// Times this zygote has been restarted. Reported as a metric: any value
+    /// above zero means the application crashed, which an operator wants to
+    /// know without reading logs.
+    restarts: Arc<AtomicU64>,
     child: Mutex<Option<Child>>,
     /// Process-group id of the running zygote, which is its own pid.
     ///
@@ -54,10 +59,16 @@ impl Supervisor {
             args,
             socket,
             env,
+            restarts: Arc::new(AtomicU64::new(0)),
             child: Mutex::new(None),
             group: Mutex::new(None),
             stopping: AtomicBool::new(false),
         }
+    }
+
+    /// How many times this zygote has been restarted.
+    pub fn restarts(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.restarts)
     }
 
     /// Starts the zygote and waits until it is serving.
@@ -133,6 +144,7 @@ impl Supervisor {
                 std::process::exit(phrust_zygote::EXIT_REFUSED);
             }
 
+            self.restarts.fetch_add(1, Ordering::Relaxed);
             tracing::error!(%status, "zygote died; restarting");
             // Its children outlived it. They can never serve another request -
             // the new zygote binds a new socket - so they would sit there

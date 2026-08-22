@@ -538,3 +538,24 @@ yet found. All of it is confined to `requests_per_child != 1`.
 - `spawn_zygote` and `Supervisor` take an environment for this; `Supervisor::new`
   keeps its old signature and `with_env` is the new one.
 - Documented in [worker mode](docs/worker-mode.md#one-worker-per-area).
+
+### Health and metrics
+
+- `[server] status_listen` serves `/health`, `/ready` and `/metrics` on its own
+  listener. A resident server that cannot report its queue depth cannot be
+  operated, and phrust reported nothing at all.
+- The metric that matters is `phrust_pool_busy` against `phrust_pool_children`.
+  Equal means saturated and requests are waiting for a child — and **nothing
+  else can see that**: by the time PHP runs the waiting is over, so a request
+  that queued for four seconds looks instantaneous from inside the application.
+  Every pool is labelled, so a fallback or route pool saturating is
+  distinguishable from the default.
+- Also `phrust_requests_total`, `phrust_request_failures_total` and
+  `phrust_zygote_restarts_total` — the last above zero means the application
+  crashed and was replaced, which is an alert rather than a dashboard.
+- A separate listener rather than a path under the application's URL space. An
+  application owns its paths, and restricting a status path by source address is
+  a documented way to take a cluster down: block it and every replica's health
+  check 404s, so the balancer marks all upstreams unhealthy and answers 503 with
+  healthy replicas behind it. It is not authenticated — bind it somewhere only
+  the operator can reach.

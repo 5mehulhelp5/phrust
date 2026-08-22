@@ -35,6 +35,7 @@ C=${C:-8}
 MIN_BYTES=${MIN_BYTES:-50000}
 PREBOOT=${PREBOOT:-true}
 OUT=${OUT:-/tmp/phrust-soak.tsv}
+LOG=${LOG:-/tmp/phrust-soak.log}
 
 cleanup() { pkill -9 -f "target/release/phrust" 2>/dev/null; wait 2>/dev/null; }
 trap cleanup EXIT; cleanup; sleep 2
@@ -78,7 +79,7 @@ page() { # path -> "status|bytes|title"
 ./target/release/phrust serve --listen 127.0.0.1:$PORT \
   --worker /work/docs/fixtures/mcube/phrust-worker.php \
   --docroot "$PUB" --index mcube.php --children "$WORKERS" --mode worker \
-  --preboot "$PREBOOT" >/tmp/phrust-soak.log 2>&1 &
+  --preboot "$PREBOOT" >"$LOG" 2>&1 &
 
 for _ in $(seq 300); do
   [ "$(curl -s -m 5 -H "$H1" -H "$H2" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")" = 200 ] && break
@@ -90,7 +91,7 @@ done
 IFS='|' read -r base_status base_bytes base_title <<< "$(page /)"
 if [ "$base_status" != 200 ] || [ "$base_bytes" -lt "$MIN_BYTES" ]; then
   echo "ABORT: baseline served HTTP $base_status / $base_bytes bytes"
-  tail -20 /tmp/phrust-soak.log
+  tail -20 "$LOG"
   exit 1
 fi
 
@@ -104,6 +105,7 @@ started=$SECONDS
 deadline=$(( SECONDS + HOURS * 3600 ))
 worst_unreset=0
 samples=0
+misses=0
 
 while [ "$SECONDS" -lt "$deadline" ]; do
   rps=$(./bench/bin/oha -z "${SLICE}s" -c "$C" --no-tui -H "$H1" -H "$H2" \
@@ -127,11 +129,41 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   printf '  %-9s %9s %8s %8s %8s %8s %9s\n' \
     "${elapsed}s" "$rps" "${unreset:-?}" "${tracked:-?}" "$php_mb" "$pss" "${served:-?}"
 
-  if [ "${unreset:-1}" != 0 ]; then
+  # "Could not read it" is not "read a bad value". Conflating them aborts a
+  # clean run on a sample taken while a worker was recycling — which is exactly
+  # what happened the first time this ran. A missing reading is retried once and
+  # then counted, and only a value that is present and non-zero is a failure.
+  if [ -z "$unreset" ]; then
+    sleep 2
+    unreset=$(hdr x-mcube-unreset)
+  fi
+  if [ -z "$unreset" ]; then
+    misses=$(( misses + 1 ))
+    echo "  note at ${elapsed}s: no diagnostic headers on this sample (${misses} so far)"
+    if [ "$misses" -gt 10 ]; then
+      echo "  ABORT at ${elapsed}s: the worker stopped reporting entirely."
+      exit 1
+    fi
+  elif [ "$unreset" != 0 ]; then
     echo "  ABORT at ${elapsed}s: unreset=${unreset}. At least one class carried"
     echo "  request state across the boundary; every number after this is void."
     exit 1
   fi
+  # An application error the page still renders around is invisible in the
+  # status and the title. The 88-minute failure this harness first found showed
+  # up in the server log before it showed up in any response.
+  # `grep -c || echo 0` emits TWO zeros when there are no matches: grep prints
+  # its count of 0 and exits 1, so the fallback fires as well. The comparison
+  # then fails with "integer expected" and the guard silently does nothing.
+  errors=$(grep -c 'MCube request failed' "$LOG" 2>/dev/null)
+  errors=${errors:-0}
+  if [ "$errors" -gt "${errors_seen:-0}" ]; then
+    echo "  ABORT at ${elapsed}s: the application logged $(( errors - ${errors_seen:-0} )) failed"
+    echo "  request(s). The response may still look correct; the log does not."
+    exit 1
+  fi
+  errors_seen=$errors
+
   if [ "$st" != 200 ] || [ "$by" -lt "$MIN_BYTES" ] || [ "$ti" != "$base_title" ]; then
     echo "  ABORT at ${elapsed}s: home became HTTP $st / $by bytes / '$ti'"
     echo "  (baseline was $base_status / $base_bytes / '$base_title')"

@@ -43,6 +43,9 @@ enum Command {
         /// Address to listen on.
         #[arg(long)]
         listen: Option<SocketAddr>,
+        /// Address to serve /health, /ready and /metrics on.
+        #[arg(long)]
+        status_listen: Option<SocketAddr>,
         /// Script executed once, before any fork.
         #[arg(long)]
         boot: Option<PathBuf>,
@@ -223,6 +226,7 @@ fn main() {
         Command::Serve {
             config,
             listen,
+            status_listen,
             boot,
             handler,
             docroot,
@@ -251,6 +255,9 @@ fn main() {
             // Flags override the file.
             if let Some(listen) = listen {
                 settings.server.listen = listen;
+            }
+            if let Some(status) = status_listen {
+                settings.server.status_listen = Some(status);
             }
             if boot.is_some() {
                 settings.php.boot = boot;
@@ -624,6 +631,29 @@ fn serve(settings: Config) {
                 .collect(),
         },
     };
+    // Health and metrics, if configured, on their own listener.
+    if let Some(status_listen) = settings.server.status_listen {
+        let status = phrust_master::Status {
+            pool: Arc::clone(&pool),
+            named: fallback_pool
+                .as_ref()
+                .map(|(_, p)| ("fallback".to_owned(), Arc::clone(p)))
+                .into_iter()
+                .chain(
+                    route_pools
+                        .iter()
+                        .map(|(prefix, _, p)| (prefix.clone(), Arc::clone(p))),
+                )
+                .collect(),
+            zygote_restarts: supervisor.restarts(),
+        };
+        runtime.spawn(async move {
+            if let Err(error) = phrust_master::serve_status(status_listen, status).await {
+                tracing::error!(%error, "status listener stopped");
+            }
+        });
+    }
+
     let result = runtime.block_on(phrust_master::serve(
         listen,
         pool,

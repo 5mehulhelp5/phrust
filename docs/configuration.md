@@ -121,7 +121,50 @@ stripping it every asset 404s.
 A fallback directory is not an exemption from the document root: the same
 traversal, symlink and dotfile refusals apply, and there is a test that says so.
 
-### `direct`
+### Health and metrics
+
+```toml
+[server]
+listen        = "0.0.0.0:8080"
+status_listen = "127.0.0.1:9090"
+```
+
+Three endpoints on a **separate listener**:
+
+| | |
+|---|---|
+| `/health` | the master is answering. Liveness, and it claims nothing more. |
+| `/ready` | at least one child can take a request. A saturated pool is still ready — saturated is not broken. |
+| `/metrics` | Prometheus text format. |
+
+The metric that matters is `phrust_pool_busy` against `phrust_pool_children`.
+Equal means the pool is saturated and requests are **waiting for a child**, and
+nothing else can see that: by the time PHP runs, the waiting is over, so a
+request that queued for four seconds looks instantaneous from inside the
+application. Each pool is labelled, so a fallback or route pool saturating is
+distinguishable from the default one.
+
+`phrust_zygote_restarts_total` above zero means the application crashed and was
+replaced. That is worth an alert rather than a dashboard.
+
+### Why a separate listener rather than a path
+
+Two reasons, and the second is the expensive one.
+
+An application owns its URL space, and a server that claims `/metrics` will
+eventually collide with an application that means something else by it.
+
+And serving status on the main listener means restricting it, which is usually
+done by path — which takes a cluster down in one step. Every replica serves the
+same paths, so blocking `/metrics` outright makes the load balancer's health
+check start returning 404, every upstream is marked unhealthy, and the balancer
+answers 503 with healthy replicas behind it.
+
+**It is not authenticated.** Bind it to an address only the operator can reach.
+A status endpoint that needs credentials is one that ends up scraped with
+credentials in a config file.
+
+## `direct`
 
 Boolean, default off, worker mode only. Each child binds the listening address
 with `SO_REUSEPORT` and serves its own connections; the master stays alive to

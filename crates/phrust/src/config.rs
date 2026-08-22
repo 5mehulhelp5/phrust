@@ -36,6 +36,16 @@ pub struct Server {
     /// Address to listen on.
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
+    /// Address for health and metrics, if any.
+    ///
+    /// A separate listener rather than a path, because the application owns its
+    /// URL space and because filtering a status path by source address is a
+    /// documented way to take a cluster down: block it outright and every
+    /// replica's health check 404s, so the balancer marks all upstreams
+    /// unhealthy. Bind it somewhere only the operator can reach; it is not
+    /// authenticated.
+    #[serde(default)]
+    pub status_listen: Option<SocketAddr>,
 }
 
 /// `[php]`
@@ -276,6 +286,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             listen: default_listen(),
+            status_listen: None,
         }
     }
 }
