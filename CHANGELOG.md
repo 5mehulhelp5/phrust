@@ -410,3 +410,22 @@ yet found. All of it is confined to `requests_per_child != 1`.
   is what lets the master tell generated-asset work from a front-controller hit
   before it dispatches, which is the first step toward keeping asset generation
   out of a resident worker.
+
+### The same resident application on both servers: a tie
+
+- mcube runs on FrankenPHP and phrust alike, byte-identically (111,553 bytes,
+  `unreset: 0` on both), and the two are **level**: FrankenPHP 1132.5 req/s
+  against phrust's 1120.9, medians of six rotated rounds, ranges overlapping and
+  the lead changing hands three times.
+- phrust was on its **slower** path — the master relay, because direct mode
+  cannot serve the static/media fallbacks — and still tied.
+- This does not contradict the Symfony result, where FrankenPHP is 1.37× ahead
+  of direct mode. The deficit is a roughly fixed per-request cost: it decides the
+  benchmark when the server is the bottleneck and disappears when the
+  application is. Design spec §2's claim that phrust would "not be faster than
+  FrankenPHP in worker mode" is amended — it is workload-dependent, not
+  directional.
+- `bench/mcube-vs-frankenphp.sh`. It aborts rather than reports if either server
+  returns under 50,000 bytes, if the two return different sizes, or if either
+  reports `unreset` ≠ 0 — a server that leaks the request boundary is merely
+  faster at being wrong.

@@ -921,3 +921,57 @@ Two things, both small, and one of them was a bug this exercise found:
    entering its loop, so it saw nothing, refused, and returned — and the child
    then exited and was respawned forever while every request hung with nothing
    logged at any level.
+
+## 2026-08-22 — the same resident application on both servers
+
+Every earlier phrust-against-FrankenPHP number on this page used a synthetic
+worker or a framework demo. This one runs **mcube on both**: the same resident
+Magento architecture, the same `mcube/worker.php`, four workers each. On phrust
+it goes through `docs/fixtures/mcube/phrust-worker.php`, which supplies a
+`frankenphp_handle_request()` delegating to `phrust_handle_request()` so that
+nothing in the application is patched — and which costs phrust one extra PHP
+function call per request, left in rather than optimised away.
+
+Both returned the identical 111,553-byte homepage with `x-mcube-unreset: 0`,
+checked before any speed number was taken.
+
+| | req/s (median) | range |
+|---|---|---|
+| FrankenPHP worker | 1132.5 | 1006–1188 |
+| phrust worker (master relay) | 1120.9 | 925–1176 |
+
+**A tie — 1% apart, with the ranges overlapping and the lead changing hands
+three times in six rounds.**
+
+### Why this does not contradict the Symfony result
+
+FrankenPHP is 1.37× ahead of phrust's *direct* mode on Symfony `/whoami`, and
+about 2.5× ahead of the master relay. This measurement uses the **relay**, which
+is the slower of phrust's two paths, and it still ties.
+
+The two results agree once you notice what each workload is made of. `/whoami`
+returns a few bytes and spends almost all its time in the server, so a fixed
+per-request overhead is most of the measurement. A Magento page at ~1100 req/s
+spends its time inside PHP, and the same overhead is a rounding error. Stated
+generally, and this is the useful form:
+
+> phrust's deficit against FrankenPHP is a roughly fixed per-request cost. It
+> decides the benchmark when the server is the bottleneck and disappears when
+> the application is.
+
+Which means the honest claim is workload-dependent, not directional. phrust is
+behind on server-overhead-dominated workloads and level on PHP-dominated ones —
+and Magento, the workload this project exists for, is the second kind.
+
+### What it does not say
+
+- **One warm URL, six rounds, wide spread** (phrust 925–1176). A tie is what the
+  data supports; a 1% difference in either direction is not.
+- **The relay, not direct mode.** Direct mode cannot be used here because the
+  static/media fallbacks need the master in the request path — see the design
+  spec's §10. So this is phrust's slower path, and closing that tension would
+  only help.
+- **Nothing about isolation.** Both reported `unreset: 0`. The difference that
+  remains between them is not throughput: a crashing worker takes down one
+  phrust child and one request, where FrankenPHP's workers are threads in one
+  process.
