@@ -25,6 +25,8 @@ pub struct Supervisor {
     executable: PathBuf,
     args: Vec<OsString>,
     socket: PathBuf,
+    /// Environment for the zygote, so a pool can be told which area it serves.
+    env: Vec<(String, String)>,
     child: Mutex<Option<Child>>,
     /// Process-group id of the running zygote, which is its own pid.
     ///
@@ -37,10 +39,21 @@ pub struct Supervisor {
 impl Supervisor {
     /// Describes a zygote without starting it.
     pub fn new(executable: PathBuf, args: Vec<OsString>, socket: PathBuf) -> Self {
+        Self::with_env(executable, args, socket, Vec::new())
+    }
+
+    /// The same, with an environment for the zygote this supervises.
+    pub fn with_env(
+        executable: PathBuf,
+        args: Vec<OsString>,
+        socket: PathBuf,
+        env: Vec<(String, String)>,
+    ) -> Self {
         Self {
             executable,
             args,
             socket,
+            env,
             child: Mutex::new(None),
             group: Mutex::new(None),
             stopping: AtomicBool::new(false),
@@ -60,7 +73,7 @@ impl Supervisor {
     fn spawn(&self) -> Result<(), String> {
         // Spawned as its own process-group leader, and with a parent-death
         // signal, so neither a restart nor a killed master can leak the tree.
-        let child = phrust_zygote::spawn_zygote(&self.executable, &self.args)
+        let child = phrust_zygote::spawn_zygote(&self.executable, &self.args, &self.env)
             .map_err(|error| format!("cannot spawn zygote: {error}"))?;
         *self.group.lock().expect("supervisor mutex") = Some(child.id());
         *self.child.lock().expect("supervisor mutex") = Some(child);

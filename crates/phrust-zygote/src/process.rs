@@ -38,10 +38,20 @@ unsafe fn die_with_parent(parent: u32) -> std::io::Result<()> {
 ///
 /// The process group lets the whole worker tree be removed in one call; the
 /// parent-death signal means a master that is killed outright does not leak it.
-pub fn spawn_zygote(executable: &Path, args: &[OsString]) -> std::io::Result<Child> {
+pub fn spawn_zygote(
+    executable: &Path,
+    args: &[OsString],
+    env: &[(String, String)],
+) -> std::io::Result<Child> {
     let parent = std::process::id();
     let mut command = Command::new(executable);
     command.args(args).process_group(0);
+    // Per-pool environment. An application that binds an area for the life of a
+    // worker is told which one here, because there is nowhere later to say it:
+    // the pool is already running by the time a request arrives.
+    for (name, value) in env {
+        command.env(name, value);
+    }
 
     // SAFETY: the closure runs in the forked child before exec and calls only
     // async-signal-safe functions.

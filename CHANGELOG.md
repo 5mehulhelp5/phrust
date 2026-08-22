@@ -518,3 +518,23 @@ yet found. All of it is confined to `requests_per_child != 1`.
   if a missing page stops returning 404. Correctness is re-checked *after* each
   load slice, because correct-then-degrading is how WordPress failed under
   worker mode — HTTP 200, right title, silently missing stylesheets.
+
+### `[[pool.route]]`: one worker per area, in one process tree
+
+- A URL prefix can now have its own worker pool, with its own script, size and
+  **environment**. Magento binds an area for the life of a worker process, so a
+  real store needs one per area — storefront, REST, GraphQL, admin — and until
+  now that meant one phrust process per area, which gave back the single-binary
+  advantage that is the argument for running it.
+- The environment carries the area. There is nowhere later to say it: the pool
+  is booted before any request arrives, and routing a path at a worker bound to
+  the wrong area is a 404 with no other symptom.
+- Matching is by longest prefix, so a specific route can sit inside a broader
+  one. A generated asset still goes to the fallback pool whatever its path,
+  because that decision is about which script runs rather than which area owns
+  the URL.
+- Each route is its own zygote under the same master, so one binary and one port
+  still serves the whole store.
+- `spawn_zygote` and `Supervisor` take an environment for this; `Supervisor::new`
+  keeps its old signature and `with_env` is the new one.
+- Documented in [worker mode](docs/worker-mode.md#one-worker-per-area).

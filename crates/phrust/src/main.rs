@@ -347,6 +347,7 @@ fn serve(settings: Config) {
     });
     let socket = std::env::temp_dir().join(format!("phrust-{}.sock", std::process::id()));
     let handler_for_fallback = handler.clone();
+    let index_name = index.clone();
 
     let mut args: Vec<std::ffi::OsString> = vec![
         "zygote".into(),
@@ -491,6 +492,90 @@ fn serve(settings: Config) {
 
     let pool = Arc::new(phrust_master::Pool::new(socket.clone(), children));
 
+    // One worker pool per route prefix. Same machinery as the fallback pool,
+    // pointed at a worker rather than at request-cycle children, and carrying an
+    // environment — because an application that binds an area for the life of a
+    // process has to be told which area before it boots.
+    let route_pools: Vec<(String, Arc<Supervisor>, Arc<phrust_master::Pool>)> = settings
+        .pool
+        .route
+        .iter()
+        .enumerate()
+        .map(|(index, route)| {
+            let socket = std::env::temp_dir()
+                .join(format!("phrust-route{index}-{}.sock", std::process::id()));
+            let worker: std::ffi::OsString = route.worker.clone().into();
+            let mut args: Vec<std::ffi::OsString> = vec![
+                "zygote".into(),
+                "--socket".into(),
+                socket.clone().into(),
+                "--handler".into(),
+                worker.clone(),
+                "--worker".into(),
+                worker,
+                "--children".into(),
+                route.children.to_string().into(),
+                "--requests-per-child".into(),
+                requests_per_child.to_string().into(),
+                "--isolation".into(),
+                Isolation::Worker.name().into(),
+                "--index".into(),
+                index_name.clone().into(),
+                "--discover".into(),
+                settings.routing.discover.to_string().into(),
+                "--static-files".into(),
+                settings.routing.static_files.to_string().into(),
+            ];
+            if !settings.php.ini.is_empty() {
+                args.push("--ini".into());
+                args.push(settings.php.ini.clone().into());
+            }
+            if let Some(docroot) = &docroot {
+                args.push("--docroot".into());
+                args.push(docroot.clone().into());
+            }
+            if preboot {
+                args.push("--preboot".into());
+                args.push("true".into());
+            }
+            let env: Vec<(String, String)> = route
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+
+            let supervisor = Arc::new(Supervisor::with_env(
+                std::env::current_exe().expect("current executable"),
+                args,
+                socket.clone(),
+                env,
+            ));
+            if let Err(error) = supervisor.start() {
+                eprintln!("route pool {}: {error}", route.prefix);
+                std::process::exit(1);
+            }
+            let watcher = Arc::clone(&supervisor);
+            std::thread::spawn(move || watcher.supervise());
+            tracing::info!(
+                prefix = %route.prefix,
+                children = route.children,
+                "route pool ready"
+            );
+            (
+                route.prefix.clone(),
+                supervisor,
+                Arc::new(phrust_master::Pool::new(socket, route.children)),
+            )
+        })
+        .collect();
+
+    if !settings.pool.route.is_empty() && isolation != Isolation::Worker {
+        tracing::warn!(
+            mode = isolation.name(),
+            "pool.route only applies to worker mode; ignoring"
+        );
+    }
+
     let fallback_pool = fallback.map(|(socket, children, args)| {
         let supervisor = Arc::new(Supervisor::new(
             std::env::current_exe().expect("current executable"),
@@ -543,9 +628,16 @@ fn serve(settings: Config) {
         listen,
         pool,
         fallback_pool.as_ref().map(|(_, pool)| Arc::clone(pool)),
+        route_pools
+            .iter()
+            .map(|(prefix, _, pool)| (prefix.clone(), Arc::clone(pool)))
+            .collect(),
         site,
     ));
 
+    for (_, supervisor, _) in &route_pools {
+        supervisor.stop();
+    }
     if let Some((supervisor, _)) = &fallback_pool {
         supervisor.stop();
     }

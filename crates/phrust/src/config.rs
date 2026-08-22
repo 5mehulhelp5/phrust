@@ -152,6 +152,26 @@ impl Fallback {
     }
 }
 
+/// `[[pool.route]]`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    /// URL prefix this pool serves, with both slashes: `/rest/`.
+    pub prefix: String,
+    /// Worker script this pool boots.
+    pub worker: PathBuf,
+    /// Children in this pool.
+    #[serde(default = "default_children")]
+    pub children: usize,
+    /// Environment for this pool's zygote.
+    ///
+    /// How an application is told which area it is serving. There is nowhere
+    /// later to say it: the pool is already booted by the time a request
+    /// arrives, and the area is fixed for the process's life.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
 /// `[pool]`
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +222,15 @@ pub struct Pool {
     /// down between requests, so there is nothing to protect.
     #[serde(default)]
     pub fallback_children: usize,
+    /// Extra worker pools, each bound to a URL prefix.
+    ///
+    /// Magento binds an area for the life of a worker process, so a deployment
+    /// needs one worker per area — storefront, REST, admin — and a request has
+    /// to reach the right one. A route names the prefix, the script, how many
+    /// children, and the environment that tells the application which area it
+    /// is serving.
+    #[serde(default)]
+    pub route: Vec<Route>,
 }
 
 fn deserialize_isolation<'de, D>(deserializer: D) -> Result<Isolation, D::Error>
@@ -297,6 +326,7 @@ impl Default for Pool {
             direct: false,
             preboot: false,
             fallback_children: 0,
+            route: Vec::new(),
         }
     }
 }

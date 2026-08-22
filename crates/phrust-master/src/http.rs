@@ -41,6 +41,7 @@ pub async fn serve(
     listen: SocketAddr,
     pool: Arc<Pool>,
     fallback_pool: Option<Arc<Pool>>,
+    route_pools: Vec<(String, Arc<Pool>)>,
     site: Site,
 ) -> Result<(), MasterError> {
     let listener = TcpListener::bind(listen).await?;
@@ -50,6 +51,7 @@ pub async fn serve(
         let (stream, peer) = listener.accept().await?;
         let pool = Arc::clone(&pool);
         let fallback_pool = fallback_pool.clone();
+        let route_pools = route_pools.clone();
         let site = site.clone();
         let remote_addr = peer.ip().to_string();
         tokio::spawn(async move {
@@ -58,6 +60,7 @@ pub async fn serve(
                     request,
                     Arc::clone(&pool),
                     fallback_pool.clone(),
+                    route_pools.clone(),
                     site.clone(),
                     remote_addr.clone(),
                 )
@@ -84,11 +87,14 @@ async fn handle(
     request: Request<Incoming>,
     pool: Arc<Pool>,
     fallback_pool: Option<Arc<Pool>>,
+    route_pools: Vec<(String, Arc<Pool>)>,
     site: Site,
     remote_addr: String,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().as_str().to_owned();
     let uri = request.uri().path().to_owned();
+    // Kept because the PhpRequest below takes ownership of `uri`.
+    let path_for_routing = uri.clone();
 
     // Decide what this path means before reading a body: a static file or a
     // refusal never needs one.
@@ -181,11 +187,21 @@ async fn handle(
         path_info,
     };
 
-    // A fallback script generates an asset. When a pool exists for that work it
-    // goes there, so a resident worker never builds state it cannot discard.
+    // Three-way, in this order.
+    //
+    // A generated asset goes to the fallback pool whatever its path, because
+    // that decision is about which *script* runs, not which area owns the URL.
+    // Otherwise the longest matching route prefix wins — longest, so a more
+    // specific prefix can sit inside a broader one. Everything else is the
+    // default worker.
     let chosen = match (origin, &fallback_pool) {
         (phrust_routing::Origin::Fallback, Some(fallback)) => fallback,
-        _ => &pool,
+        _ => route_pools
+            .iter()
+            .filter(|(prefix, _)| path_for_routing.starts_with(prefix.as_str()))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, routed)| routed)
+            .unwrap_or(&pool),
     };
 
     match chosen.dispatch(php_request).await {

@@ -1003,3 +1003,81 @@ fallback_children = 1
          worker: home {home:?} asset {asset:?}"
     );
 }
+
+#[test]
+fn a_route_prefix_can_have_its_own_worker_pool() {
+    // Magento binds an area for the life of a worker process, so a deployment
+    // needs one per area: storefront, REST, admin. FrankenPHP keys a worker by
+    // its script filename and takes several; phrust took one, so a full store
+    // needed three phrust processes and gave back the single-binary advantage
+    // that is the whole argument for running it.
+    //
+    // A route pool is the same machinery the fallback pool uses, pointed at a
+    // worker rather than at request-cycle children — including the environment,
+    // because that is how an application is told which area it is serving.
+    let port = 18279;
+    let config_path = std::env::temp_dir().join(format!("phrust-routes-{port}.toml"));
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"
+[server]
+listen = "127.0.0.1:{port}"
+
+[php]
+docroot = "{docroot}"
+index   = "index.php"
+worker  = "{worker}"
+
+[pool]
+mode     = "worker"
+children = 1
+
+[[pool.route]]
+prefix   = "/rest/"
+worker   = "{webapi}"
+children = 1
+env      = {{ PHRUST_TEST_AREA = "webapi_rest" }}
+"#,
+            docroot = workspace("fixtures/mixed/pub"),
+            worker = workspace("fixtures/mixed/worker.php"),
+            webapi = workspace("fixtures/mixed/webapi.php"),
+        ),
+    )
+    .expect("write config");
+
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args(["serve", "--config", config_path.to_str().expect("utf-8")])
+        .spawn()
+        .expect("spawn phrust");
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let (home_status, home) = get(port);
+    let (rest_status, rest) = get_path(port, "/rest/V1/store/storeViews");
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(home_status, 200, "home: {home:?}");
+    assert_eq!(rest_status, 200, "rest: {rest:?}");
+
+    assert_eq!(worker_field(&home, "who"), "worker", "home: {home:?}");
+    assert_eq!(
+        worker_field(&rest, "who"),
+        "webapi",
+        "/rest/ must reach its own worker, got {rest:?}"
+    );
+    assert_eq!(
+        worker_field(&rest, "area"),
+        "webapi_rest",
+        "a route pool must carry its own environment, got {rest:?}"
+    );
+    assert_ne!(
+        worker_field(&home, "pid"),
+        worker_field(&rest, "pid"),
+        "the two areas must be separate processes: {home:?} / {rest:?}"
+    );
+}

@@ -488,6 +488,48 @@ request path, and the master is what makes this decision. The two features are
 mutually exclusive by construction; direct mode is for deployments whose worker
 script does its own routing and needs no fallbacks.
 
+## One worker per area
+
+```toml
+[php]
+docroot = "/srv/shop/pub"
+worker  = "/srv/shop/pub/storefront.php"   # everything not routed below
+
+[pool]
+mode     = "worker"
+children = 4
+
+[[pool.route]]
+prefix   = "/rest/"
+worker   = "/srv/shop/pub/webapi.php"
+children = 2
+env      = { MCUBE_AREA = "webapi_rest" }
+
+[[pool.route]]
+prefix   = "/graphql"
+worker   = "/srv/shop/pub/graphql.php"
+children = 2
+env      = { MCUBE_AREA = "graphql" }
+```
+
+Magento binds an area for the life of a worker process, so a deployment needs
+one worker per area and a request has to reach the right one. A route names the
+prefix, the script, the pool size, and the environment.
+
+**The environment is not decoration.** It is how the application is told which
+area it serves, and there is nowhere later to say it: the pool is already booted
+by the time a request arrives, and the area is fixed for the process's life.
+Routing a path at a worker bound to the wrong area is a 404 with no other
+symptom.
+
+Matching is by **longest prefix**, so a more specific route can sit inside a
+broader one. A generated asset always goes to the fallback pool, whatever its
+path, because that decision is about which script runs rather than which area
+owns the URL.
+
+Each route is its own zygote under the same master, so this stays one binary on
+one port. Worker mode only.
+
 ## Choosing a model
 
 | | app rebuilt per request | needs from the application |
