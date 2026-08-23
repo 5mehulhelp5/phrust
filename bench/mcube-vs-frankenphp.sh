@@ -20,6 +20,17 @@
 # right default for correctness and the wrong one for a throughput comparison,
 # so both servers here get the same WORKERS and the deviation is stated.
 set -u
+
+# BUILD GUARD. Rebuild before measuring, always.
+#
+# Two "failures" in this repository were measurements of a stale release binary
+# built before the fix under test existed — an fd-hygiene check that was present
+# in the source, absent from the binary, and therefore absent from the result.
+# A benchmark that runs whatever happens to be on disk is measuring history.
+if ! cargo build --release -p phrust >/dev/null 2>&1; then
+  echo "ABORT: cannot build the release binary; refusing to measure a stale one."
+  exit 1
+fi
 ROOT=${MCUBE_ROOT:-/mcube}
 PUB=$ROOT/pub
 HOSTHDR=${MCUBE_HOST:-mcube.test}

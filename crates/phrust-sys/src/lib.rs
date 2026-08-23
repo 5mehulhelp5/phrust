@@ -48,6 +48,7 @@ unsafe extern "C" {
         content_length: usize,
         cookies: *const c_char,
     );
+    fn phrust_activate_user_ini(docroot: *const c_char, script_path: *const c_char);
     fn phrust_register_variable(
         name: *const c_char,
         value: *const c_char,
@@ -340,6 +341,8 @@ pub fn begin_request(info: &RequestInfo) -> Result<(), SysError> {
         phrust_sapi_activate();
         phrust_refresh_superglobals();
     }
+
+    activate_user_ini(info);
     Ok(())
 }
 
@@ -379,6 +382,7 @@ pub fn serve_isolated(info: &RequestInfo, script: &str) -> Result<ResponseParts,
     if unsafe { phrust_request_startup() } != 0 {
         return Err(SysError::RequestStartup);
     }
+    activate_user_ini(info);
     let _ = take_output();
 
     let executed = execute_file(script);
@@ -416,6 +420,30 @@ pub fn serve_isolated(info: &RequestInfo, script: &str) -> Result<ResponseParts,
         }
         Err(other) => Err(other),
     }
+}
+
+/// Applies `.user.ini`, as php-fpm does, for the script this request will run.
+///
+/// Called from both execution paths. There are two, and they do not share a
+/// request-startup call: worker mode cycles the SAPI through `begin_request`,
+/// and request-cycle mode runs a full PHP request through `serve_isolated`.
+/// Wiring this into only one of them applied a store's own limits under one
+/// isolation model and silently ignored them under the other.
+fn activate_user_ini(info: &RequestInfo) {
+    let var = |name: &str| {
+        info.server_vars
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let (Some(docroot), Some(script)) = (var("DOCUMENT_ROOT"), var("SCRIPT_FILENAME")) else {
+        return;
+    };
+    let docroot = to_c(docroot);
+    let script = to_c(script);
+    // SAFETY: both strings are NUL-terminated and outlive the call, which
+    // copies whatever it keeps.
+    unsafe { phrust_activate_user_ini(docroot.as_ptr(), script.as_ptr()) };
 }
 
 /// Points PHP at this request without starting or cycling anything.

@@ -214,3 +214,61 @@ fn discovery_can_be_turned_off_in_the_configuration_file() {
         "the path refusals must still apply with discovery off"
     );
 }
+
+/// Starts a server on an arbitrary document root.
+fn start_on(port: u16, docroot: &str) -> std::process::Child {
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--docroot",
+            &workspace(docroot),
+            "--children",
+            "2",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get_at(port, "/").0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child
+}
+
+#[test]
+fn a_user_ini_in_the_document_root_is_applied() {
+    // php-fpm reads .user.ini from the document root down to the script's own
+    // directory. Magento ships one setting memory_limit and
+    // max_execution_time, and phrust ignored it entirely — so a store's own
+    // limits silently did not apply.
+    let port = 18291;
+    let mut server = start_on(port, "fixtures/userini/pub");
+
+    let (status, body) = get_at(port, "/");
+    // A nested .user.ini overrides the one above it, and settings it does not
+    // mention are still inherited.
+    let (nested_status, nested) = get_at(port, "/sub/");
+    server.kill().ok();
+    server.wait().ok();
+
+    assert_eq!(status, 200, "{body:?}");
+    assert!(
+        body.contains("memory_limit=123M"),
+        "the document root's .user.ini must apply, got {body:?}"
+    );
+    assert!(
+        body.contains("max_execution_time=4321"),
+        "every setting in it must apply, got {body:?}"
+    );
+
+    assert_eq!(nested_status, 200, "{nested:?}");
+    assert!(
+        nested.contains("memory_limit=234M"),
+        "the closer .user.ini must win, got {nested:?}"
+    );
+    assert!(
+        nested.contains("max_execution_time=4321"),
+        "a setting the closer file does not mention is still inherited, got {nested:?}"
+    );
+}

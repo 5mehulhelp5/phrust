@@ -121,7 +121,26 @@ stripping it every asset 404s.
 A fallback directory is not an exemption from the document root: the same
 traversal, symlink and dotfile refusals apply, and there is a test that says so.
 
-### Stopping
+### `.user.ini`
+
+phrust reads `.user.ini` from the document root down to the script's own
+directory, as php-fpm does. A closer file overrides one above it, and a setting
+it does not mention is inherited.
+
+Magento ships one in `pub/` setting `memory_limit` and `max_execution_time`.
+Until this existed those were silently ignored, so a store's own limits did not
+apply. Note **FrankenPHP does not read it either** — measured on the same store,
+it reports the ini's `memory_limit` where php-fpm reports the store's.
+
+PHP's own parser and activator do the work, so which directives may be changed
+at this stage is PHP's decision rather than phrust's.
+
+**No caching yet.** PHP caches these files for `user_ini.cache_ttl` seconds;
+phrust re-reads them per request, which is a `stat` and a small read on the hot
+path. Set `user_ini.filename=` (empty) to turn the feature off entirely if that
+cost matters more than the compatibility.
+
+## Stopping
 
 ```toml
 [server]

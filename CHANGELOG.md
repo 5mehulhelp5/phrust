@@ -578,3 +578,35 @@ yet found. All of it is confined to `requests_per_child != 1`.
 - The drain is keyed on the pool's own busy count, which the metrics work added:
   a child holds a permit for as long as it is serving, so a pool with no busy
   children has nothing left in flight.
+
+### `.user.ini`, and a `DOCUMENT_ROOT` that was wrong
+
+- phrust now reads `.user.ini` from the document root down to the script's own
+  directory, as php-fpm does: a closer file overrides one above it, and a
+  setting it does not mention is inherited. Magento ships one setting
+  `memory_limit` and `max_execution_time`, and phrust ignored it entirely.
+  PHP's own `php_parse_user_ini_file` and `php_ini_activate_config` do the work,
+  so what a file may change at this stage is PHP's decision, not phrust's.
+- Applied in **both** execution paths. They do not share a request-startup call
+  — worker mode cycles the SAPI, request-cycle runs a full PHP request — and
+  wiring it into one applied a store's limits under one isolation model and
+  silently ignored them under the other.
+- **Fixed: `$_SERVER['DOCUMENT_ROOT']` reported the script's own directory**
+  rather than the document root. For `/sub/index.php` it named `<root>/sub`.
+  Anything reading it got the wrong answer, and the `.user.ini` walk starts
+  there, so a nested file was applied without the one above it. Found by the
+  inheritance half of the new test.
+- Not cached. PHP caches for `user_ini.cache_ttl`; phrust re-reads per request.
+  Documented rather than hidden.
+
+### Benchmarks rebuild before they measure
+
+- Every `bench/*.sh` that runs the release binary now builds it first, and
+  aborts if it cannot. Two "failures" in this repository were measurements of a
+  **stale binary**: an fd-hygiene check present in the source, absent from the
+  binary, and therefore absent from the result. A three-hour soak and an
+  88-minute one were both re-runs of already-fixed code.
+- The fd-hygiene check itself is correct. Against mcube it detects the two Redis
+  connections its worker opens at boot and refuses to start — which is the
+  designed behaviour, and means **`preboot` cannot be used with a worker script
+  that connects at boot**. That is an application constraint, not a phrust bug.

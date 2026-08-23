@@ -14,6 +14,17 @@
 # did not do: phrust ran on the container defaults and FrankenPHP on its own
 # bundled ones, so opcache sizing and JIT differed silently between them.
 set -u
+
+# BUILD GUARD. Rebuild before measuring, always.
+#
+# Two "failures" in this repository were measurements of a stale release binary
+# built before the fix under test existed — an fd-hygiene check that was present
+# in the source, absent from the binary, and therefore absent from the result.
+# A benchmark that runs whatever happens to be on disk is measuring history.
+if ! cargo build --release -p phrust >/dev/null 2>&1; then
+  echo "ABORT: cannot build the release binary; refusing to measure a stale one."
+  exit 1
+fi
 PUB=/work/apps/magento/pub
 WORKERS=${WORKERS:-4}
 ROUNDS=${ROUNDS:-6}

@@ -157,10 +157,23 @@ fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), 
     } else {
         request.script_name.clone()
     };
-    let document_root = script
-        .parent()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_default();
+    // The document root is the script's path with its SCRIPT_NAME suffix
+    // removed — not the script's own directory, which is what this used to
+    // report. For /sub/index.php that named `<root>/sub` as the document root,
+    // which is wrong for anything that reads $_SERVER['DOCUMENT_ROOT'] and
+    // wrong for the .user.ini walk, which starts there.
+    //
+    // With no SCRIPT_NAME there is no document root to speak of: the child runs
+    // one fixed handler and nothing is being served from a tree.
+    let document_root = script_path
+        .strip_suffix(script_name.as_str())
+        .map(|root| root.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| {
+            script
+                .parent()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default()
+        });
 
     let request_uri = if request.query.is_empty() {
         request.uri.clone()

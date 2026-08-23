@@ -64,4 +64,8 @@ int phrust_execute_file(const char *filename);
  * Needed because a child does not run a full request shutdown per request. */
 void phrust_finish_request_output(void);
 
+/* Applies .user.ini files from the document root down to the script's own
+ * directory, as php-fpm does. Safe to call with NULL for either argument. */
+void phrust_activate_user_ini(const char *docroot, const char *script_path);
+
 #endif /* PHRUST_SHIM_H */

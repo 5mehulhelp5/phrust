@@ -11,6 +11,9 @@
 #include <Zend/zend_exceptions.h>
 #include <ext/session/php_session.h>
 
+/* Long enough for any real document root; a longer one is not served. */
+#define PHRUST_USER_INI_PATH_MAX 4096
+
 #include <string.h>
 #include <stdlib.h>
 
@@ -365,6 +368,76 @@ void phrust_sapi_activate(void)
      * place for this one - and any response that does not set a status
      * explicitly would silently inherit it. */
     SG(sapi_headers).http_response_code = 200;
+}
+
+/* ------------------------------------------------------------------------ */
+/* .user.ini                                                                  */
+/*                                                                            */
+/* php-fpm reads .user.ini from the document root down to the script's own    */
+/* directory, with a closer file overriding one above it. Magento ships one   */
+/* setting memory_limit and max_execution_time, so an application's own       */
+/* limits silently did not apply under phrust.                                */
+/*                                                                            */
+/* PHP's own parser and activator are used rather than a reimplementation:    */
+/* php_parse_user_ini_file() decides what the file means and                  */
+/* php_ini_activate_config() decides which directives may be changed at this  */
+/* stage. Writing either by hand would be a second opinion about PHP's own    */
+/* semantics, and the wrong one eventually.                                   */
+/* ------------------------------------------------------------------------ */
+
+void phrust_activate_user_ini(const char *docroot, const char *script_path)
+{
+    if (docroot == NULL || script_path == NULL) {
+        return;
+    }
+    /* Empty means the operator turned it off, which PHP spells this way. */
+    if (PG(user_ini_filename) == NULL || PG(user_ini_filename)[0] == '\0') {
+        return;
+    }
+
+    size_t root_len = strlen(docroot);
+    while (root_len > 1 && docroot[root_len - 1] == '/') {
+        root_len--;
+    }
+    /* A script outside the document root is not covered by its .user.ini. */
+    if (strncmp(script_path, docroot, root_len) != 0) {
+        return;
+    }
+
+    const char *slash = strrchr(script_path, '/');
+    if (slash == NULL) {
+        return;
+    }
+    size_t dir_len = (size_t) (slash - script_path);
+    if (dir_len < root_len) {
+        return;
+    }
+
+    char path[PHRUST_USER_INI_PATH_MAX];
+    if (dir_len >= sizeof(path)) {
+        return;
+    }
+
+    /* Document root first, then each directory below it, so a closer file
+     * overrides one above and a setting it does not mention is inherited. */
+    size_t at = root_len;
+    for (;;) {
+        memcpy(path, script_path, at);
+        path[at] = '\0';
+
+        HashTable parsed;
+        zend_hash_init(&parsed, 8, NULL, config_zval_dtor, 1);
+        if (php_parse_user_ini_file(path, PG(user_ini_filename), &parsed) == SUCCESS) {
+            php_ini_activate_config(&parsed, PHP_INI_PERDIR, PHP_INI_STAGE_HTACCESS);
+        }
+        zend_hash_destroy(&parsed);
+
+        if (at >= dir_len) {
+            break;
+        }
+        const char *next = memchr(script_path + at + 1, '/', dir_len - at - 1);
+        at = next ? (size_t) (next - script_path) : dir_len;
+    }
 }
 
 void phrust_sapi_deactivate(void)

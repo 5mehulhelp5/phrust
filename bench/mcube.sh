@@ -11,6 +11,17 @@
 # Run it inside a container that can reach the store's database and search, with
 # the store mounted and MCUBE_ROOT pointing at it. See docs/worker-mode.md.
 set -u
+
+# BUILD GUARD. Rebuild before measuring, always.
+#
+# Two "failures" in this repository were measurements of a stale release binary
+# built before the fix under test existed — an fd-hygiene check that was present
+# in the source, absent from the binary, and therefore absent from the result.
+# A benchmark that runs whatever happens to be on disk is measuring history.
+if ! cargo build --release -p phrust >/dev/null 2>&1; then
+  echo "ABORT: cannot build the release binary; refusing to measure a stale one."
+  exit 1
+fi
 ROOT=${MCUBE_ROOT:-/mcube}
 PUB=$ROOT/pub
 HOSTHDR=${MCUBE_HOST:-mcube.test}
