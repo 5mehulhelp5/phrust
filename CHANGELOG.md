@@ -610,3 +610,19 @@ yet found. All of it is confined to `requests_per_child != 1`.
   connections its worker opens at boot and refuses to start — which is the
   designed behaviour, and means **`preboot` cannot be used with a worker script
   that connects at boot**. That is an application constraint, not a phrust bug.
+
+### A deployment guide, and one claim withdrawn
+
+- Added [deployment](docs/deployment.md): what to put in front of phrust, how to
+  stop it without dropping requests, what to alert on, how to size it, and the
+  constraints worth knowing before committing a site to it. There was no
+  document telling an operator how to actually run this.
+- It says plainly that **phrust is not the outermost thing on a public
+  address** — HTTP/1.1 only, no TLS — and that the orchestrator's kill timeout
+  must exceed `shutdown_grace` or the drain is pointless.
+- **Shopware and Sylius are no longer claimed.** The v1 spec named them as
+  targets; neither has ever been installed, started or measured here. Both are
+  Symfony-based, so the Symfony recipe is where anyone trying them should start,
+  but "should work" is not a result. phrust makes claims about the four
+  applications it runs in CI against real installations: Symfony, Laravel,
+  WordPress and Magento.

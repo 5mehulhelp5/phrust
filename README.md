@@ -21,6 +21,13 @@ measured, with the losses included: see [benchmarks](docs/benchmarks.md).
 
 See [the design](docs/superpowers/specs/2026-08-21-phrust-v2.md).
 
+## Tested against
+
+Symfony, Laravel, WordPress and Magento, each in CI against a real
+installation — including what does *not* work: WordPress is refused in worker
+mode, with the measurement, and Magento needs a recipe phrust does not ship.
+See [testing real applications](docs/testing-real-applications.md).
+
 ## Status
 
 Early. The walking skeleton runs; see [docs/demo.md](docs/demo.md).
@@ -38,6 +45,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
 - [Benchmarks](docs/benchmarks.md) — measured, caveats included
 - [Testing real applications](docs/testing-real-applications.md) — Symfony, session isolation, security
+- [Deployment](docs/deployment.md) — what to put in front, how to stop it, what to watch
 - [Getting started](docs/getting-started.md) — `phrust init`, and running any PHP app
 - [Running Symfony](docs/running-symfony.md) — quick start, worker mode, troubleshooting
 - [Running Laravel](docs/running-laravel.md) — quick start, worker mode, troubleshooting
