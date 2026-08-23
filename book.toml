@@ -1,0 +1,16 @@
+# The HTML rendering of docs/. Build with `mdbook build` from the repository
+# root; the result lands in target/book, which is already ignored.
+[book]
+title = "phrust"
+description = "A Rust HTTP server with PHP booted once"
+authors = ["Jakub Winkler"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+
+[output.html]
+default-theme = "rust"
+# The book is served from anywhere, including file://, so no absolute paths.
+site-url = "/"

@@ -36,6 +36,23 @@ The host and the container have different toolchains and different linked
 libraries. Sharing a `target/` between them produces confusing link errors, so
 `docker-compose.yml` mounts a named volume over it.
 
+## The docs as HTML
+
+The Markdown under `docs/` is also an [mdBook](https://rust-lang.github.io/mdBook/):
+`docs/SUMMARY.md` is the table of contents and `book.toml` at the repository
+root is the configuration. Building needs no PHP and therefore no container:
+
+```bash
+cargo install mdbook --locked   # once
+mdbook build                    # renders into target/book/
+mdbook serve --open             # or: rebuild on change and open a browser
+```
+
+The output lands in `target/book/`, which is already ignored. A page added
+under `docs/` is not in the book until `SUMMARY.md` lists it — the build warns
+about chapters it cannot find, so a renamed file fails loudly rather than
+silently dropping out of the rendered docs.
+
 ## Layout
 
 | Path | Purpose |

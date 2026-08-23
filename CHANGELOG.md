@@ -668,3 +668,13 @@ yet found. All of it is confined to `requests_per_child != 1`.
   pipelined POST was cut off with a spurious 408 instead of getting its
   documented `30 s + length ÷ 32 KiB/s`. Pinned by a test that pipelines two
   requests and delivers the second body slowly.
+
+### The docs render as a book
+
+- The Markdown under `docs/` is now also an mdBook: `mdbook build` at the
+  repository root renders every guide, the internals pages and the design
+  history into `target/book/` as a navigable HTML site. `docs/SUMMARY.md` is
+  the table of contents; `book.toml` the configuration. Nothing about the
+  Markdown changed — the files stay readable in place and on GitHub, which is
+  why mdBook and not a format that owns the source.
+- Documented in [development](docs/development.md#the-docs-as-html).
