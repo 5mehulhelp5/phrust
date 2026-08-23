@@ -177,7 +177,12 @@ impl Fallback {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
-    /// URL prefix this pool serves, with both slashes: `/rest/`.
+    /// URL prefix this pool serves: `/rest/` or `/rest`.
+    ///
+    /// Matched on segment boundaries, so `/rest` owns `/rest` and
+    /// `/rest/V1/orders` but not `/restaurant`. With the trailing slash it
+    /// behaves as in nginx: `/rest/` owns everything under the directory and
+    /// not the bare `/rest`.
     pub prefix: String,
     /// Worker script this pool boots.
     pub worker: PathBuf,
@@ -384,12 +389,68 @@ impl Config {
 
     fn validate(&self) -> Result<(), String> {
         match (&self.php.docroot, &self.php.handler) {
-            (None, None) => Err("set either php.docroot or php.handler".to_owned()),
+            (None, None) => return Err("set either php.docroot or php.handler".to_owned()),
             (Some(_), Some(_)) => {
-                Err("set php.docroot or php.handler, not both".to_owned())
+                return Err("set php.docroot or php.handler, not both".to_owned());
             }
-            _ => Ok(()),
+            _ => {}
         }
+        for route in &self.pool.route {
+            // A prefix is matched against the request path, and every request
+            // path starts with '/'. One that cannot match anything is a typo,
+            // and a typo in routing must not look like it worked.
+            if !route.prefix.starts_with('/') {
+                return Err(format!(
+                    "pool.route prefix \"{}\" must start with '/'",
+                    route.prefix
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Settings that `pool.direct` disarms, each with the reason.
+    ///
+    /// Direct mode takes the master out of the request path, so anything the
+    /// master would have done per request — dispatching fallback scripts,
+    /// routing prefixes to their pools, draining on a stop signal — cannot
+    /// happen. Each entry here is warned about at startup, because a documented
+    /// feature that silently does nothing is how a misconfiguration ships:
+    /// asset generation runs inside the resident worker it was configured to
+    /// stay out of, and every deploy drops in-flight requests despite the grace.
+    pub fn direct_disarms(&self) -> Vec<String> {
+        // Only effective direct mode disarms anything. With another isolation
+        // model the master still serves, and the warning about `direct` itself
+        // covers that combination.
+        if !(self.pool.direct && self.pool.mode == Isolation::Worker) {
+            return Vec::new();
+        }
+        let mut disarmed = Vec::new();
+        if self.pool.fallback_children > 0 {
+            disarmed.push(
+                "pool.fallback_children: the master dispatches fallback scripts, and \
+                 direct mode takes it out of the request path — generated assets would \
+                 run inside the resident worker. The pool is not started."
+                    .to_owned(),
+            );
+        }
+        if !self.pool.route.is_empty() {
+            disarmed.push(
+                "pool.route: the master routes prefixes to their pools, and direct \
+                 mode takes it out of the request path — every request would reach \
+                 the default worker. The pools are not started."
+                    .to_owned(),
+            );
+        }
+        if self.server.shutdown_grace != default_shutdown_grace() {
+            disarmed.push(
+                "server.shutdown_grace: draining happens in the master's accept loop, \
+                 which direct mode does not run — a stop signal ends the children \
+                 immediately, in-flight requests included."
+                    .to_owned(),
+            );
+        }
+        disarmed
     }
 }
 
@@ -546,6 +607,73 @@ mod tests {
         let error = Config::parse("[php]\ndocroot = \"/a\"\nhandler = \"/a/i.php\"\n")
             .expect_err("must be refused");
         assert!(error.contains("not both"), "{error}");
+    }
+
+    #[test]
+    fn a_route_prefix_without_a_leading_slash_is_refused() {
+        // A prefix is matched against the request path, and every request path
+        // starts with '/'. A prefix that cannot match anything is a typo, and a
+        // typo in routing must not look like it worked.
+        let error = Config::parse(
+            "[php]\ndocroot = \"/a\"\n\n[[pool.route]]\nprefix = \"rest/\"\nworker = \"/w.php\"\n",
+        )
+        .expect_err("must be refused");
+        assert!(error.contains("rest/"), "the error must name the prefix: {error}");
+    }
+
+    #[test]
+    fn direct_mode_names_the_settings_it_disarms() {
+        let config = Config::parse(
+            r#"
+            [server]
+            shutdown_grace = 60
+
+            [php]
+            docroot = "/a"
+            worker = "/a/worker.php"
+
+            [pool]
+            mode = "worker"
+            direct = true
+            fallback_children = 2
+
+            [[pool.route]]
+            prefix = "/rest/"
+            worker = "/a/webapi.php"
+            "#,
+        )
+        .expect("parses");
+        let disarmed = config.direct_disarms();
+        assert_eq!(disarmed.len(), 3, "{disarmed:?}");
+        assert!(
+            disarmed.iter().any(|d| d.contains("pool.fallback_children")),
+            "{disarmed:?}"
+        );
+        assert!(disarmed.iter().any(|d| d.contains("pool.route")), "{disarmed:?}");
+        assert!(
+            disarmed.iter().any(|d| d.contains("server.shutdown_grace")),
+            "{disarmed:?}"
+        );
+    }
+
+    #[test]
+    fn direct_without_worker_mode_disarms_nothing() {
+        // Direct is the setting being ignored there — the master still serves,
+        // so fallback and route pools work — and its own warning covers it.
+        let config = Config::parse(
+            "[php]\ndocroot = \"/a\"\n\n[pool]\ndirect = true\nfallback_children = 2\n",
+        )
+        .expect("parses");
+        assert!(config.direct_disarms().is_empty());
+    }
+
+    #[test]
+    fn direct_mode_with_nothing_else_set_disarms_nothing() {
+        let config = Config::parse(
+            "[php]\ndocroot = \"/a\"\nworker = \"/a/w.php\"\n\n[pool]\nmode = \"worker\"\ndirect = true\n",
+        )
+        .expect("parses");
+        assert!(config.direct_disarms().is_empty());
     }
 
     #[test]

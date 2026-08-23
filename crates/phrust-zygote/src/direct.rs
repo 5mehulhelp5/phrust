@@ -139,6 +139,11 @@ impl TimedStream {
         let allowance =
             deadlines.body_grace + Duration::from_secs_f64(length as f64 / rate as f64);
         self.until = Some(Instant::now() + allowance);
+        // The head is past, however it arrived. On a pipelined connection it
+        // was served entirely from the BufReader's buffer, so no underlying
+        // read has run yet — and the idle→head transition in `read` must not
+        // fire during the body and replace this allowance with the head budget.
+        self.saw_bytes = true;
     }
 
     /// Whether the request under way had started to arrive.
@@ -747,6 +752,52 @@ mod tests {
         match outcome {
             ReadOutcome::Request(request) => assert_eq!(request.body, b"hello"),
             other => panic!("expected a request, got {}", label(&other)),
+        }
+    }
+
+    #[test]
+    fn a_pipelined_request_keeps_its_body_allowance() {
+        // Regression: the idle→head transition in `TimedStream::read` fired on
+        // the first *underlying* read after `begin_request`. When a pipelined
+        // second request's head was already sitting in the BufReader's buffer,
+        // that first socket read happened during the *body* — and replaced the
+        // just-set body allowance with the much shorter head budget, cutting a
+        // legitimate slow upload off with a spurious 408.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let deadlines = tight();
+        let sender = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            // The first request and the second request's whole head in one
+            // write, so the parser's buffer already holds the head when the
+            // body starts arriving.
+            client
+                .write_all(b"GET / HTTP/1.1\r\n\r\nPOST /f HTTP/1.1\r\nContent-Length: 12\r\n\r\n")
+                .unwrap();
+            let _ = client.flush();
+            std::thread::sleep(Duration::from_millis(100));
+            // The first socket read of request 2 happens here, in the body...
+            client.write_all(b"hello ").unwrap();
+            let _ = client.flush();
+            // ...then a pause longer than the 400ms head budget, well inside
+            // the 1000ms body allowance.
+            std::thread::sleep(Duration::from_millis(600));
+            client.write_all(b"world!").unwrap();
+            let _ = client.flush();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        let (server, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(TimedStream::new(server));
+        let first = read_request(&mut reader, &deadlines);
+        assert!(matches!(first, ReadOutcome::Request(_)), "{}", label(&first));
+        let second = read_request(&mut reader, &deadlines);
+        sender.join().ok();
+        match second {
+            ReadOutcome::Request(request) => assert_eq!(request.body, b"hello world!"),
+            other => panic!(
+                "the body allowance was replaced by the head budget: {}",
+                label(&other)
+            ),
         }
     }
 

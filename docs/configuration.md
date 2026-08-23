@@ -191,7 +191,9 @@ application. Each pool is labelled, so a fallback or route pool saturating is
 distinguishable from the default one.
 
 `phrust_zygote_restarts_total` above zero means the application crashed and was
-replaced. That is worth an alert rather than a dashboard.
+replaced. That is worth an alert rather than a dashboard. It is labelled per
+pool like the others, and the unlabelled series is the **sum** across every
+zygote, so an alert on it fires whichever pool's application is crashing.
 
 ### Why a separate listener rather than a path
 
@@ -219,6 +221,13 @@ supervise but handles no requests. About 1.85× on Symfony.
 The trade is that `SO_REUSEPORT` balances connections rather than requests: a
 long-lived keep-alive connection stays with the child that accepted it, so an
 uneven spread of connections is an uneven spread of load.
+
+With the master out of the request path, settings the master would have acted
+on per request are disarmed, and phrust warns about each at startup:
+`pool.fallback_children` and `pool.route` pools are not started, and a
+non-default `server.shutdown_grace` has no drain to run. See
+[worker mode](worker-mode.md#direct-mode) and
+[deployment](deployment.md#stopping-and-why-the-grace-matters).
 
 ### `mode`
 

@@ -37,8 +37,14 @@ pub struct Status {
     pub pool: Arc<Pool>,
     /// Additional pools, each with the name it is known by in configuration.
     pub named: Vec<(String, Arc<Pool>)>,
-    /// How many times the zygote has been restarted since the master started.
-    pub zygote_restarts: Arc<std::sync::atomic::AtomicU64>,
+    /// Restart counts since the master started, one per supervised zygote,
+    /// named like the pools.
+    ///
+    /// One entry per zygote rather than one number, because every pool has its
+    /// own zygote and any of them can crash-loop. A counter fed by only the
+    /// default pool sits at zero while a route pool's application dies over and
+    /// over — which is exactly the failure the metric exists to surface.
+    pub zygote_restarts: Vec<(String, Arc<std::sync::atomic::AtomicU64>)>,
 }
 
 /// Serves health and metrics until the process stops.
@@ -121,6 +127,7 @@ fn metrics(status: &Status) -> String {
     out.push_str("# TYPE phrust_request_failures_total counter\n");
 
     let mut pool_line = |name: &str, pool: &Pool| {
+        let name = escape_label(name);
         out.push_str(&format!(
             "phrust_pool_children{{pool=\"{name}\"}} {}\n",
             pool.children()
@@ -161,12 +168,95 @@ fn metrics(status: &Status) -> String {
          Any value above zero means the application crashed.\n",
     );
     out.push_str("# TYPE phrust_zygote_restarts_total counter\n");
-    out.push_str(&format!(
-        "phrust_zygote_restarts_total {}\n",
-        status
-            .zygote_restarts
-            .load(std::sync::atomic::Ordering::Relaxed)
-    ));
+    let mut restarts_total = 0;
+    for (name, restarts) in &status.zygote_restarts {
+        let count = restarts.load(std::sync::atomic::Ordering::Relaxed);
+        restarts_total += count;
+        out.push_str(&format!(
+            "phrust_zygote_restarts_total{{pool=\"{}\"}} {count}\n",
+            escape_label(name)
+        ));
+    }
+    // The unlabelled series is the sum, not the default pool: the documented
+    // alert is `> 0` meaning "something crashed", and it must fire whichever
+    // zygote is the one crashing.
+    out.push_str(&format!("phrust_zygote_restarts_total {restarts_total}\n"));
 
     out
+}
+
+/// Escapes a string for use inside a Prometheus label value.
+///
+/// The text exposition format gives `\` , `"` and newline meaning inside a
+/// label value. Anything else would make the line malformed, and Prometheus
+/// drops the *whole scrape* over one malformed line — a monitoring blackout,
+/// not a blemish. Route-pool names come from user configuration, so every name
+/// passes through here.
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    fn pool() -> Arc<Pool> {
+        Arc::new(Pool::new(std::path::PathBuf::from("/nonexistent.sock"), 2))
+    }
+
+    fn counter(value: u64) -> Arc<AtomicU64> {
+        Arc::new(AtomicU64::new(value))
+    }
+
+    #[test]
+    fn a_route_pool_crash_loop_is_visible_in_the_restart_metric() {
+        // Regression: only the default pool's supervisor was wired in, so a
+        // crash-looping route-pool zygote left the alerting counter at zero.
+        let status = Status {
+            pool: pool(),
+            named: vec![("/rest/".to_owned(), pool())],
+            zygote_restarts: vec![
+                ("default".to_owned(), counter(0)),
+                ("/rest/".to_owned(), counter(7)),
+            ],
+        };
+        let out = metrics(&status);
+        assert!(
+            out.contains("phrust_zygote_restarts_total{pool=\"/rest/\"} 7"),
+            "{out}"
+        );
+        assert!(
+            out.contains("phrust_zygote_restarts_total{pool=\"default\"} 0"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\nphrust_zygote_restarts_total 7\n"),
+            "the unlabelled series must be the sum, so a `> 0` alert fires \
+             whichever zygote crashed: {out}"
+        );
+    }
+
+    #[test]
+    fn a_hostile_pool_name_cannot_break_the_scrape() {
+        // Prometheus drops an entire scrape over one malformed line, so an
+        // unescaped quote in a route prefix would take every metric dark.
+        let status = Status {
+            pool: pool(),
+            named: vec![("a\"b\\c\nd".to_owned(), pool())],
+            zygote_restarts: vec![("a\"b\\c\nd".to_owned(), counter(1))],
+        };
+        let out = metrics(&status);
+        assert!(
+            out.contains("phrust_pool_children{pool=\"a\\\"b\\\\c\\nd\"} 2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("phrust_zygote_restarts_total{pool=\"a\\\"b\\\\c\\nd\"} 1"),
+            "{out}"
+        );
+    }
 }

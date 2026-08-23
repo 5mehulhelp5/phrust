@@ -139,6 +139,21 @@ async fn drain(pools: &[Arc<Pool>], grace: std::time::Duration) {
     );
 }
 
+/// Whether `path` belongs to the route pool mounted at `prefix`.
+///
+/// Matched on segment boundaries, not raw bytes: `/rest` owns `/rest` and
+/// `/rest/V1/orders` and does not own `/restaurant`. A raw `starts_with` would
+/// send `/restaurant` to a worker frozen into the wrong application area,
+/// which presents as a 404 with no other symptom. A prefix written with its
+/// trailing slash, `/rest/`, behaves as it does in nginx: it owns everything
+/// under the directory and not the bare `/rest`.
+fn route_matches(path: &str, prefix: &str) -> bool {
+    match path.strip_prefix(prefix) {
+        None => false,
+        Some(rest) => rest.is_empty() || prefix.ends_with('/') || rest.starts_with('/'),
+    }
+}
+
 fn not_found() -> Response<Full<Bytes>> {
     Response::builder()
         .status(StatusCode::NOT_FOUND)
@@ -262,7 +277,7 @@ async fn handle(
         (phrust_routing::Origin::Fallback, Some(fallback)) => fallback,
         _ => route_pools
             .iter()
-            .filter(|(prefix, _)| path_for_routing.starts_with(prefix.as_str()))
+            .filter(|(prefix, _)| route_matches(&path_for_routing, prefix))
             .max_by_key(|(prefix, _)| prefix.len())
             .map(|(_, routed)| routed)
             .unwrap_or(&pool),
@@ -295,5 +310,35 @@ async fn handle(
                 .body(Full::new(Bytes::from_static(b"502 Bad Gateway")))
                 .expect("response is well formed"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::route_matches;
+
+    #[test]
+    fn a_route_prefix_matches_on_segment_boundaries() {
+        // Regression: raw starts_with sent /restaurant to the /rest pool — a
+        // worker bound to the wrong area, answering 404 with no other symptom.
+        assert!(route_matches("/rest", "/rest"));
+        assert!(route_matches("/rest/V1/orders", "/rest"));
+        assert!(!route_matches("/restaurant", "/rest"));
+        assert!(!route_matches("/rest-old", "/rest"));
+        assert!(!route_matches("/rest.php", "/rest"));
+    }
+
+    #[test]
+    fn a_prefix_with_a_trailing_slash_owns_the_directory_not_the_name() {
+        assert!(route_matches("/rest/V1/orders", "/rest/"));
+        assert!(!route_matches("/rest", "/rest/"), "as in nginx: a location ending in '/' does not own the bare name");
+        assert!(!route_matches("/restaurant", "/rest/"));
+    }
+
+    #[test]
+    fn the_documented_graphql_example_without_a_trailing_slash_works() {
+        assert!(route_matches("/graphql", "/graphql"));
+        assert!(route_matches("/graphql/introspection", "/graphql"));
+        assert!(!route_matches("/graphqlx", "/graphql"));
     }
 }

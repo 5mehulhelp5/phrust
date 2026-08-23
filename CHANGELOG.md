@@ -626,3 +626,45 @@ yet found. All of it is confined to `requests_per_child != 1`.
   but "should work" is not a result. phrust makes claims about the four
   applications it runs in CI against real installations: Symfony, Laravel,
   WordPress and Magento.
+
+### Review fixes: metrics that undercounted, and settings direct mode disarmed
+
+- `phrust_request_failures_total` counted only a refused connect. Every other
+  way a dispatch can fail — a dead child, an undecodable frame, and above all a
+  **PHP fatal**, the canonical case the metric documents — returned early
+  without touching the counter. Failures are now counted once at the dispatch
+  boundary, whatever the path.
+- `phrust_zygote_restarts_total` was wired to the default pool's supervisor
+  only, so a route or fallback zygote crash-looping left the alerting counter
+  at zero forever. Every supervisor now reports, labelled per pool like the
+  other metrics; the unlabelled series is the **sum**, so the documented
+  `> 0` alert fires whichever zygote is the one crashing.
+- Pool names now pass through Prometheus label escaping. One unescaped quote in
+  a route prefix made the whole scrape unparseable, and Prometheus drops the
+  entire scrape over one malformed line — a monitoring blackout, not a blemish.
+- Route prefixes match on **segment boundaries**: `/rest` no longer captures
+  `/restaurant` and sends it to a worker bound to the wrong area, the exact
+  "404 with no other symptom" the routing documentation warns about. A prefix
+  without a leading `/` is refused at startup. Trailing-slash prefixes behave
+  as in nginx.
+- `pool.direct` silently disarmed `pool.fallback_children`, `pool.route`,
+  `server.shutdown_grace` and the status listener: the pools were spawned but
+  the master-side dispatch that feeds them never ran, and `SIGTERM` killed the
+  master with default disposition, taking every child down mid-request. Now
+  each disarmed setting is **warned about at startup** and the useless pools
+  are not started; the status listener serves in direct mode (children,
+  restarts, `/health`, `/ready` — the per-request counters read zero because
+  the master no longer sees requests); and a stop signal ends the tree
+  deliberately instead of by parent-death signal. What direct mode still cannot
+  do is drain — in-flight requests live in the children, where the master
+  cannot see them — and the startup warning says so.
+- Route pools under a non-worker isolation model were warned about as
+  "ignoring" but spawned anyway. The warning is now true: the pools are not
+  started.
+- A pipelined request whose head was served from the connection buffer had its
+  **body allowance replaced by the 10-second head budget** — the idle→head
+  transition fired on the first underlying socket read, which on such a
+  connection happens during the body. A slow legitimate upload behind a
+  pipelined POST was cut off with a spurious 408 instead of getting its
+  documented `30 s + length ÷ 32 KiB/s`. Pinned by a test that pipelines two
+  requests and delivers the second body slowly.

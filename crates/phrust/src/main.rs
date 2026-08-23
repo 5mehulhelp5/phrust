@@ -350,6 +350,12 @@ fn serve(settings: Config) {
             "pool.preboot only applies to worker mode; ignoring"
         );
     }
+    // Direct mode takes the master out of the request path, which disarms every
+    // setting the master would have acted on per request. Say so, one warning
+    // each, rather than let a documented feature silently do nothing.
+    for disarmed in settings.direct_disarms() {
+        tracing::warn!("{disarmed}");
+    }
 
     // In document-root mode the child still needs a handler for the frames the
     // master sends with no script named; the front controller is the right one.
@@ -440,7 +446,12 @@ fn serve(settings: Config) {
     // and isolation is a property of a pool — so it needs its own pool rather
     // than its own server. Two zygotes under one master keeps this one binary,
     // which is the whole argument for phrust on Magento.
-    let fallback = (settings.pool.fallback_children > 0 && isolation == Isolation::Worker)
+    let fallback = (settings.pool.fallback_children > 0
+        && isolation == Isolation::Worker
+        // In direct mode the master never dispatches, so the pool would hold
+        // children and receive no request, ever. The disarm warning above
+        // already said so.
+        && !direct)
         .then(|| {
             let socket =
                 std::env::temp_dir().join(format!("phrust-fallback-{}.sock", std::process::id()));
@@ -510,10 +521,16 @@ fn serve(settings: Config) {
     // pointed at a worker rather than at request-cycle children, and carrying an
     // environment — because an application that binds an area for the life of a
     // process has to be told which area before it boots.
+    // Route pools exist for the master to dispatch to, so they only start when
+    // the master is in the request path: worker mode, and not direct. The
+    // warnings above and below say so; before this gate the pools were spawned
+    // anyway and sat holding children that could never receive a request.
+    let routes_apply = isolation == Isolation::Worker && !direct;
     let route_pools: Vec<(String, Arc<Supervisor>, Arc<phrust_master::Pool>)> = settings
         .pool
         .route
         .iter()
+        .filter(|_| routes_apply)
         .enumerate()
         .map(|(index, route)| {
             let socket = std::env::temp_dir()
@@ -611,12 +628,46 @@ fn serve(settings: Config) {
     // runtime first would be a latent trap for anyone who later tries to move
     // the zygote in-process. See docs/internals/fork-model.md.
     if direct {
-        // Nothing to serve here: the children hold the listening socket. The
-        // master stays alive only to keep them alive.
+        // Nothing to relay here: the children hold the listening socket. The
+        // master stays to keep them alive, to answer on the status listener,
+        // and to end the tree deliberately on a stop signal. What it cannot do
+        // from outside the request path is drain — the in-flight requests live
+        // in the children, where the master cannot see them — which is what
+        // the shutdown_grace warning above is about.
         tracing::info!(%listen, children, "phrust listening (children serve directly)");
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(3600));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        if let Some(status_listen) = settings.server.status_listen {
+            // The per-request gauges and counters read zero here — the master
+            // no longer sees requests — but children, restarts, /health and
+            // /ready are as real as ever, and restarts is the one that alerts.
+            let status = phrust_master::Status {
+                pool: Arc::clone(&pool),
+                named: Vec::new(),
+                zygote_restarts: vec![("default".to_owned(), supervisor.restarts())],
+            };
+            runtime.spawn(async move {
+                if let Err(error) = phrust_master::serve_status(status_listen, status).await {
+                    tracing::error!(%error, "status listener stopped");
+                }
+            });
         }
+        runtime.block_on(async {
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("signal handler");
+            let mut interrupt =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                    .expect("signal handler");
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        });
+        supervisor.stop();
+        return;
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -652,7 +703,20 @@ fn serve(settings: Config) {
                         .map(|(prefix, _, p)| (prefix.clone(), Arc::clone(p))),
                 )
                 .collect(),
-            zygote_restarts: supervisor.restarts(),
+            // Every supervisor, not just the default pool's: a route or
+            // fallback zygote crash-looping must reach the restart alert too.
+            zygote_restarts: std::iter::once(("default".to_owned(), supervisor.restarts()))
+                .chain(
+                    fallback_pool
+                        .as_ref()
+                        .map(|(supervisor, _)| ("fallback".to_owned(), supervisor.restarts())),
+                )
+                .chain(
+                    route_pools
+                        .iter()
+                        .map(|(prefix, supervisor, _)| (prefix.clone(), supervisor.restarts())),
+                )
+                .collect(),
         };
         runtime.spawn(async move {
             if let Err(error) = phrust_master::serve_status(status_listen, status).await {

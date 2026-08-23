@@ -340,6 +340,19 @@ own routing. Under the other models the master has to decide which script runs,
 so it has to see the request. Setting it anyway logs a warning and changes
 nothing.
 
+Direct mode also disarms every setting the master would have acted on per
+request, and phrust **warns about each at startup** rather than let a
+documented feature silently do nothing: `pool.fallback_children` and
+`pool.route` pools are not started — the master could never dispatch to them —
+and a non-default `shutdown_grace` has no drain to run. The status listener
+still serves: `/health`, `/ready`, children and zygote restarts are as real as
+ever, while the per-request counters read zero because the master no longer
+sees requests. On `SIGTERM` the master stops the process tree deliberately;
+what it cannot do is drain, because the in-flight requests live in the
+children, where the master cannot see them. Deploying direct mode gracefully
+means draining at the layer that has the connections: take the instance out of
+the balancer, wait, then signal.
+
 A child in direct mode does everything the master used to: it applies the same
 document-root rules, serves static files without waking PHP, and refuses the same
 paths. That is why the resolution logic lives in its own crate — the security
@@ -486,7 +499,8 @@ between requests, so there is nothing to protect, and setting it logs a warning.
 **It does not work with `pool.direct`.** Direct mode takes the master out of the
 request path, and the master is what makes this decision. The two features are
 mutually exclusive by construction; direct mode is for deployments whose worker
-script does its own routing and needs no fallbacks.
+script does its own routing and needs no fallbacks. Setting both warns at
+startup and the fallback pool is not started.
 
 ## One worker per area
 
@@ -522,13 +536,20 @@ by the time a request arrives, and the area is fixed for the process's life.
 Routing a path at a worker bound to the wrong area is a 404 with no other
 symptom.
 
-Matching is by **longest prefix**, so a more specific route can sit inside a
-broader one. A generated asset always goes to the fallback pool, whatever its
-path, because that decision is about which script runs rather than which area
-owns the URL.
+Matching is by **longest prefix, on segment boundaries**: `/rest` owns `/rest`
+and `/rest/V1/orders` and does not own `/restaurant` — a raw byte-prefix match
+would send `/restaurant` to a worker bound to the wrong area, which is the
+404-with-no-other-symptom above. A more specific prefix can sit inside a
+broader one. Written with its trailing slash, `/rest/` behaves as it does in
+nginx: everything under the directory, not the bare `/rest`. A prefix that does
+not start with `/` is refused at startup. A generated asset always goes to the
+fallback pool, whatever its path, because that decision is about which script
+runs rather than which area owns the URL.
 
 Each route is its own zygote under the same master, so this stays one binary on
-one port. Worker mode only.
+one port. Worker mode only, and not under `pool.direct` — the master would
+never dispatch to the pools, so setting both warns at startup and the pools are
+not started.
 
 ## Choosing a model
 

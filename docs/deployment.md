@@ -67,6 +67,14 @@ If the grace expires with work outstanding, phrust logs how many requests it
 abandoned and how long it allowed. Those are the two numbers that say whether to
 raise the grace or fix the slow path.
 
+**`pool.direct` has no drain.** The drain lives in the master's accept loop,
+and direct mode takes the master out of the request path — in-flight requests
+live in the children, where the master cannot see them. On a stop signal the
+master ends the tree deliberately, in-flight requests included; a non-default
+`shutdown_grace` is warned about at startup rather than silently ignored.
+Deploying direct mode gracefully means draining at the layer that has the
+connections: take the instance out of the balancer, wait, then signal.
+
 ### systemd
 
 ```ini
@@ -107,7 +115,10 @@ the operator and the scraper can reach it.
 | `phrust_request_failures_total` | dispatches that produced no response |
 
 Pools are labelled, so a fallback or route pool saturating is distinguishable
-from the default one.
+from the default one. Restarts are labelled the same way — every zygote has its
+own supervisor, and any of them can crash-loop — and the unlabelled
+`phrust_zygote_restarts_total` is the **sum** across all of them, so an alert
+on it fires whichever pool's application is the one crashing.
 
 **Alert on saturation before latency.** A saturated pool is the earliest signal
 that the site is running out of capacity, and it appears before response times
@@ -133,7 +144,9 @@ where it belongs.
   slow client. Total-time budgets bound the exposure — 5 s idle, 10 s request
   head — but N hostile connections can still occupy N children for 10 s at a
   time. Behind a connection-buffering proxy only. It is also mutually exclusive
-  with fallback and route pools, which need the master to decide.
+  with fallback and route pools, which need the master to decide; setting them
+  together warns at startup and the pools are not started. A stop signal ends
+  the children without a drain — see the shutdown section above.
 - **`pool.preboot` refuses to start if the worker script opened a socket.** Every
   child would inherit it and their protocol streams would interleave. That is
   not a limitation to work around: it is the check working. mcube's Magento
