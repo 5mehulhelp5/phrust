@@ -70,6 +70,25 @@ impl Application {
         }
     }
 
+    /// Directories this application writes to, which must therefore never
+    /// execute a `.php`.
+    ///
+    /// Under Apache both of these ship a `.htaccess` turning the PHP engine off
+    /// in exactly these places. phrust cannot read it — dotfiles are invisible
+    /// to it by design — so the generated configuration has to say it instead,
+    /// or an upload that lands a `.php` in one of them is remote code
+    /// execution. Written out even where a fallback would already cover it: the
+    /// protection should not depend on another setting staying switched on.
+    pub fn no_execute(self) -> &'static [&'static str] {
+        match self {
+            Self::Magento => &["/media", "/static"],
+            Self::WordPress => &["/wp-content/uploads"],
+            // Symfony and Laravel serve from public/, which the application
+            // does not write to; a plain application's layout is unknown.
+            Self::Symfony | Self::Laravel | Self::Plain => &[],
+        }
+    }
+
     pub fn worker_support(self) -> WorkerSupport {
         match self {
             Self::Symfony | Self::Laravel => WorkerSupport::Proven,
@@ -154,6 +173,25 @@ pub fn render_config(app: Application, root: &Path) -> String {
         out.push_str(&format!(
             "# worker = \"{}\"\n",
             root.join(relative).display()
+        ));
+    }
+
+    let no_execute = app.no_execute();
+    if !no_execute.is_empty() {
+        let list = no_execute
+            .iter()
+            .map(|dir| format!("\"{dir}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "\n[routing]\n\
+             # Directories {} writes to, which must never execute a .php file.\n\
+             # Apache deployments get this from a .htaccess in each of them;\n\
+             # phrust cannot read those, so it is said here. Without it, an\n\
+             # upload that lands a .php in one of them is remote code execution.\n\
+             no_execute = [{}]\n",
+            app.name(),
+            list
         ));
     }
 
@@ -345,6 +383,26 @@ mod tests {
         let root = scratch("bare");
         touch(&root, "index.php");
         assert_eq!(detect(&root).docroot(&root), root);
+    }
+
+    #[test]
+    fn an_application_with_writable_directories_gets_them_marked_no_execute() {
+        // The upload-directory hole is a default, not an advanced setting: an
+        // operator who never reads docs/deployment.md should still not be one
+        // upload away from remote code execution.
+        let root = scratch("no-execute-init");
+        touch(&root, "bin/magento");
+        let magento = render_config(Application::Magento, &root);
+        assert!(magento.contains("no_execute"), "{magento}");
+        assert!(magento.contains("\"/media\""), "{magento}");
+
+        let wordpress = render_config(Application::WordPress, &root);
+        assert!(wordpress.contains("\"/wp-content/uploads\""), "{wordpress}");
+
+        // Symfony serves from public/, which the application does not write to,
+        // so it gets no such section rather than a reflexive one.
+        let symfony = render_config(Application::Symfony, &root);
+        assert!(!symfony.contains("no_execute"), "{symfony}");
     }
 
     #[test]

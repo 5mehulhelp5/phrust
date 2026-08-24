@@ -68,4 +68,11 @@ void phrust_finish_request_output(void);
  * directory, as php-fpm does. Safe to call with NULL for either argument. */
 void phrust_activate_user_ini(const char *docroot, const char *script_path);
 
+/* phrust_sapi_activate() and phrust_refresh_superglobals() together, under a
+ * bailout guard. Returns 0 if PHP bailed out while activating the request --
+ * building superglobals allocates, so exhausting memory_limit lands here.
+ * Prefer this to calling the two separately from Rust: an unguarded bailout
+ * longjmps through the calling Rust frames without running their destructors. */
+int phrust_activate_request(void);
+
 #endif /* PHRUST_SHIM_H */

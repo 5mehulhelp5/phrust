@@ -105,6 +105,18 @@ pub struct Routing {
     /// comes back as an HTML error page.
     #[serde(default, rename = "fallback")]
     pub fallbacks: Vec<Fallback>,
+    /// Directories, relative to the document root, where a `.php` file must
+    /// never be executed.
+    ///
+    /// Every `.php` under a document root is executable — the same rule
+    /// php-fpm follows, and the reason Apache deployments ship a `.htaccess`
+    /// turning the engine off in the directories an application can write to.
+    /// phrust cannot read that file, because dotfiles are invisible to it by
+    /// design, so name those directories here: `["/media", "/static"]` for
+    /// Magento, `["/wp-content/uploads"]` for WordPress. Without it, an upload
+    /// that lands a `.php` in a writable directory is remote code execution.
+    #[serde(default)]
+    pub no_execute: Vec<String>,
 }
 
 /// One `[[routing.fallback]]` table.
@@ -318,6 +330,7 @@ impl Default for Routing {
             discover: yes(),
             static_files: yes(),
             fallbacks: Vec::new(),
+            no_execute: Vec::new(),
         }
     }
 }

@@ -224,25 +224,114 @@ fn prepare_children(
     Ok(())
 }
 
+/// How long to wait before calling `wait()` again after it failed for a reason
+/// other than a signal. Short, because the pool is one child down until it
+/// succeeds, and any wait at all is only to stop a broken call spinning a core.
+const WAIT_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// A resident child that lived at least this long was serving, not crash-looping.
+const RESIDENT_CHILD_LIFETIME: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Immediate exits tolerated before the zygote starts pausing between forks.
+///
+/// Not zero: a worker legitimately retires at `requests_per_child`, and a burst
+/// of those at once should not be read as a crash.
+const CRASH_LOOP_AFTER: u32 = 5;
+
+/// Longest pause between replacement attempts once it is clear something is wrong.
+const CRASH_LOOP_MAX_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long to pause before replacing a resident child, given how many in a row
+/// have exited immediately.
+///
+/// The point is not to fix the crash loop — nothing here can — but to stop it
+/// consuming a core and filling the log while it happens, so the operator sees
+/// the worker script's own error rather than a wall of restarts.
+fn crash_loop_pause(immediate_exits: u32) -> std::time::Duration {
+    let Some(over) = immediate_exits.checked_sub(CRASH_LOOP_AFTER) else {
+        return std::time::Duration::ZERO;
+    };
+    let pause = std::time::Duration::from_millis(50)
+        .saturating_mul(2u32.saturating_pow(over.min(6)));
+    pause.min(CRASH_LOOP_MAX_PAUSE)
+}
+
+/// How long to pause after a failed fork, given how many attempts have failed.
+///
+/// Bounded the same way and for the same reason: the retry is never abandoned,
+/// because abandoning it ends the zygote and takes every remaining child with
+/// it, so it must be cheap to keep trying indefinitely.
+fn spawn_retry_pause(attempt: u32) -> std::time::Duration {
+    let pause = std::time::Duration::from_millis(50)
+        .saturating_mul(2u32.saturating_pow(attempt.saturating_sub(1).min(6)));
+    pause.min(CRASH_LOOP_MAX_PAUSE)
+}
+
 /// Replaces children as they exit. Never returns under normal operation.
 fn supervise(listener: &UnixListener, config: &ZygoteConfig) -> Result<Infallible, ZygoteError> {
     let mut forks: u64 = 0;
     let mut fork_nanos: u128 = 0;
+
+    // A child is *supposed* to be resident only under worker mode. Everywhere
+    // else children exit constantly by design, so the churn check below would
+    // throttle the server for doing exactly what it was configured to do.
+    let resident = config.isolation == Isolation::Worker;
+    let mut immediate_exits: u32 = 0;
+    let mut last_replacement = std::time::Instant::now();
 
     loop {
         let mut status: libc::c_int = 0;
         // SAFETY: `wait` writes only into `status`.
         let pid = unsafe { libc::wait(&mut status) };
         if pid < 0 {
-            return Err(ZygoteError::Fork(std::io::Error::last_os_error()));
+            let error = std::io::Error::last_os_error();
+            // Never fatal. Returning here ends the zygote, and every remaining
+            // child carries PR_SET_PDEATHSIG — so one interrupted syscall would
+            // kill a pool that is serving perfectly well. EINTR in particular
+            // is not a failure at all, just a signal arriving mid-wait.
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                tracing::error!(%error, "wait() failed; retrying");
+                std::thread::sleep(WAIT_RETRY_PAUSE);
+            }
+            continue;
         }
         tracing::debug!(pid, status, "child exited; forking a replacement");
+
+        // A resident child that lived no time at all is a crash loop, not
+        // work: a worker script that returns before reaching its loop exits
+        // immediately, and the zygote would re-fork it as fast as the kernel
+        // allows, forever, while every request hung.
+        if resident && last_replacement.elapsed() < RESIDENT_CHILD_LIFETIME {
+            immediate_exits += 1;
+            let pause = crash_loop_pause(immediate_exits);
+            if !pause.is_zero() {
+                tracing::error!(
+                    immediate_exits,
+                    pause_ms = pause.as_millis() as u64,
+                    "worker children are exiting immediately; slowing down. The \
+                     worker script is most likely returning before its request \
+                     loop — check the log above for its output."
+                );
+                std::thread::sleep(pause);
+            }
+        } else {
+            immediate_exits = 0;
+        }
 
         // Under fork-per-request this rate is the throughput ceiling: the
         // zygote forks serially, so requests/second cannot exceed 1/fork_time.
         // Reported so the ceiling is visible rather than inferred.
         let started = std::time::Instant::now();
-        spawn_child(listener, config)?;
+        // Retried rather than propagated, for the reason above: giving up here
+        // takes the whole pool down with the zygote, so a transient EAGAIN
+        // under a container's pids limit would cost every child mid-request.
+        let mut attempt: u32 = 0;
+        while let Err(error) = spawn_child(listener, config) {
+            attempt += 1;
+            tracing::error!(%error, attempt, "cannot fork a replacement child; retrying");
+            std::thread::sleep(spawn_retry_pause(attempt));
+        }
+        last_replacement = std::time::Instant::now();
         fork_nanos += started.elapsed().as_nanos();
         forks += 1;
         if forks.is_multiple_of(200) {

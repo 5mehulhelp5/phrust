@@ -138,6 +138,9 @@ enum Command {
         /// `prefix=/static/,script=static.php,query=resource,strip_version=true`.
         #[arg(long)]
         fallback: Vec<String>,
+        /// A directory under the document root where .php must not execute.
+        #[arg(long)]
+        no_execute: Vec<String>,
         /// Number of children.
         #[arg(long)]
         children: usize,
@@ -183,6 +186,7 @@ fn main() {
             discover,
             static_files,
             fallback,
+            no_execute,
             children,
             requests_per_child,
         } => {
@@ -217,6 +221,7 @@ fn main() {
                             }
                         })
                         .collect(),
+                    no_execute,
                 },
                 children,
                 requests_per_child,
@@ -413,6 +418,12 @@ fn serve(settings: Config) {
         args.push("--fallback".into());
         args.push(entry.to_arg().into());
     }
+    // A child resolving its own requests, in direct mode, applies exactly the
+    // same rule as the master. The boundary must not depend on who answered.
+    for prefix in &settings.routing.no_execute {
+        args.push("--no-execute".into());
+        args.push(prefix.clone().into());
+    }
     if direct {
         args.push("--direct-listen".into());
         args.push(listen.to_string().into());
@@ -488,6 +499,10 @@ fn serve(settings: Config) {
                 args.push("--fallback".into());
                 args.push(entry.to_arg().into());
             }
+            for prefix in &settings.routing.no_execute {
+                args.push("--no-execute".into());
+                args.push(prefix.clone().into());
+            }
             (socket, children, args)
         });
 
@@ -557,6 +572,10 @@ fn serve(settings: Config) {
                 "--static-files".into(),
                 settings.routing.static_files.to_string().into(),
             ];
+            for prefix in &settings.routing.no_execute {
+                args.push("--no-execute".into());
+                args.push(prefix.clone().into());
+            }
             if !settings.php.ini.is_empty() {
                 args.push("--ini".into());
                 args.push(settings.php.ini.clone().into());
@@ -687,6 +706,7 @@ fn serve(settings: Config) {
                 .iter()
                 .map(config::Fallback::to_routing)
                 .collect(),
+            no_execute: settings.routing.no_execute.clone(),
         },
     };
     // Health and metrics, if configured, on their own listener.

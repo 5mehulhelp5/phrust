@@ -833,8 +833,9 @@ it found is a single token.
 
 Reported by the same review and **not addressed here**, because each needs a
 decision rather than a patch: `.user.ini` directives are activated per request
-and never deactivated in worker mode, so one request to a directory with an
-`auto_prepend_file` applies it to every later request that child serves; a
+and never deactivated in a child that is reused without a request shutdown, so
+one request to a directory with an `auto_prepend_file` applies it to every
+later request that child serves; a
 direct-mode child configured with `php.handler` and no docroot runs the handler
 and then discards the response for `Connection: close` clients; a single
 transient `wait()` or `fork()` failure in the zygote's supervise loop takes the
@@ -852,3 +853,54 @@ through Rust frames holding a `RefCell` borrow.
   the client saw a bare EOF. Keep-alive requests were fine, so it presented as
   intermittent. The connection is now closed after the response is written,
   where keep-alive was already being handled.
+
+### The rest of what the reviews found
+
+The five findings the previous entries documented rather than fixed, now fixed.
+
+- **`[routing] no_execute`.** Every `.php` under a document root was executable,
+  which is php-fpm's rule too — and the reason Apache deployments ship a
+  `.htaccess` turning the engine off in the directories an application writes
+  to. phrust cannot read those files, because dotfiles are invisible to it by
+  design, so an upload that landed a `.php` in Magento's `pub/media` or
+  WordPress's `wp-content/uploads` was remote code execution. Those directories
+  can now be named, matching on a directory boundary against the script's own
+  path so it holds however the file was addressed, and a match is refused
+  rather than served as source. **`phrust init` writes it for Magento and
+  WordPress**, because this is a default rather than an advanced setting: an
+  operator who never reads the deployment guide should still not be one upload
+  away from arbitrary code execution.
+- **Static files stream.** `tokio::fs::read` put the whole file in the master's
+  memory before sending a byte, with no ceiling and nothing capping concurrency
+  above it, so one large asset times however many clients asked for it at once
+  was the master's resident size — and `HEAD` was the cheapest way to ask,
+  because hyper discards the body only after it has been produced. It is read
+  64 kB at a time now, which bounds that to the chunk size per in-flight
+  response whatever the file.
+- **`.user.ini` directives are put back between requests.** They are applied per
+  request and undone by PHP's request shutdown, which a reused child never runs
+  — so a directive applied for one directory stayed applied for every later
+  request that child served, and one hit on a directory carrying
+  `auto_prepend_file` would prepend that script to the whole site. Restored by
+  name rather than with `zend_ini_deactivate()`, deliberately: that reverts
+  every modified entry, including an `ini_set()` a worker made once at boot,
+  which it is entitled to keep.
+- **The zygote survives a transient failure.** A single `wait()` returning `-1`
+  — `EINTR` included — or one failed `fork()` ended the zygote, and every
+  remaining child carries `PR_SET_PDEATHSIG`, so one interrupted syscall killed
+  a pool that was serving perfectly well. Both are retried now. A run of
+  resident children exiting immediately also backs off instead of re-forking at
+  full speed forever, so a worker script that returns before its loop leaves its
+  own error visible rather than buried under restarts.
+- **A bailout can no longer unwind through Rust frames.** `sapi_activate()` and
+  the superglobal build both allocate, so a request that exhausts `memory_limit`
+  there calls `zend_error_noreturn()`; unguarded, that `longjmp` ran through the
+  Rust frames that called them without running a single destructor. One of those
+  frames held a `RefCell` borrow, which would then never be released, and the
+  next request would panic inside an `extern "C"` function — an abort rather
+  than an error. The activation is guarded on the C side now, and the borrow is
+  released before each call into PHP rather than held across it.
+- `no_execute` also refuses to serve a `.php` as a *static file* from a fallback
+  directory. Magento's `/static/` is both a fallback prefix and a directory the
+  deploy writes into, so the two settings meet there — and "PHP in this
+  directory is not to be run" is not satisfied by printing the code instead.

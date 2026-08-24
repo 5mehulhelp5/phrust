@@ -135,6 +135,41 @@ the characters that are structural in a query string — `&`, `=`, `+`, `#`, `;`
 last-one-wins parsing preferred, and the generator read a path the client
 chose rather than the one it was asked for.
 
+### `no_execute`
+
+```toml
+[routing]
+no_execute = ["/media", "/static"]     # Magento
+# no_execute = ["/wp-content/uploads"] # WordPress
+```
+
+Directories, relative to the document root, where a `.php` file must never be
+executed.
+
+Every `.php` under a document root is executable. That is the same rule php-fpm
+follows, and it is why Apache deployments ship a `.htaccess` turning the engine
+off in the directories the application writes to — Magento's `pub/media`,
+WordPress's `wp-content/uploads`. **phrust cannot read those files**, because
+dotfiles are invisible to it by design, so the protection has to be named here.
+Without it, any upload that lands a `.php` in a writable directory is remote
+code execution.
+
+`phrust init` writes this for Magento and WordPress. A hand-written
+configuration for an application that accepts uploads needs it too.
+
+Matching is on a directory boundary against the script's own path under the
+document root — so `/media` covers `/media/x.php` and not `/mediaxyz/x.php`,
+and it holds however the file was addressed. Write it with or without either
+slash: `/media`, `media/` and `media` all mean the same directory, because a
+security setting that quietly does nothing over a missing slash is the worst
+way for one to fail. A matching path is refused with 404
+rather than served as a static file, which would hand out the source instead of
+running it.
+
+The rule applies in the master and inside a child serving its own socket, like
+every other resolution rule: the boundary does not depend on which of them
+answered.
+
 ### `.user.ini`
 
 phrust reads `.user.ini` from the document root down to the script's own

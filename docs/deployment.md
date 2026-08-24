@@ -157,18 +157,14 @@ where it belongs.
 - **One worker script per pool.** An application binding an area for the life of
   a process needs `[[pool.route]]` per area — see
   [worker mode](worker-mode.md#one-worker-per-area).
-- **Any `.php` under the document root executes.** There is no way to mark a
-  directory non-executable, and `.htaccess` is never read — dotfiles are
-  invisible by design. Apache deployments of Magento and WordPress rely on a
-  `php_flag engine off` in exactly the directories the application can write to,
-  and phrust does not see it. If your application accepts uploads, either keep
-  them outside the document root, put a proxy in front that refuses `.php`
-  under them, or configure a `[[routing.fallback]]` for that prefix — which
-  serves files there rather than executing them.
-- **A static file is read whole into memory before it is sent.** There is no
-  ceiling and no streaming, so a large asset multiplied by concurrency is the
-  master's memory. Serve big files from the proxy, or keep them out of the
-  document root.
+- **Name the directories your application writes to.** Every `.php` under a
+  document root is executable, exactly as under php-fpm, and `.htaccess` is
+  never read — dotfiles are invisible by design — so the `php_flag engine off`
+  that Apache deployments of Magento and WordPress rely on does not reach
+  phrust. Say it in `[routing] no_execute` instead. `phrust init` writes it for
+  Magento and WordPress; if you configured phrust by hand and your application
+  accepts uploads, add it, because without it an upload that lands a `.php` in
+  a writable directory is remote code execution.
 - **A worker that takes a PHP fatal keeps serving.** In the other modes the
   child exits and is replaced; a resident worker holds the booted application,
   so it does not. See

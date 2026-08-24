@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -190,11 +191,88 @@ fn route_matches(path: &str, prefix: &str) -> bool {
     }
 }
 
-fn not_found() -> Response<Full<Bytes>> {
+/// The response body type: either bytes already in hand, or a file being read.
+type ResponseBody = BoxBody<Bytes, std::io::Error>;
+
+/// Wraps bytes that are already in memory.
+fn fixed(bytes: Bytes) -> ResponseBody {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
+}
+
+/// How much of a file is read at a time.
+const FILE_CHUNK: usize = 64 * 1024;
+
+/// Streams a file to the client instead of buffering it.
+///
+/// `tokio::fs::read` put the whole file in the master's memory before sending a
+/// byte, with no ceiling and nothing above it capping concurrency — so one
+/// large asset multiplied by however many clients asked for it at once was the
+/// master's resident size, and `HEAD` was the cheapest way to ask, because
+/// hyper discards the body only after it has been produced. Reading a chunk at
+/// a time bounds that to the chunk size per in-flight response, whatever the
+/// file.
+struct FileBody {
+    file: tokio::fs::File,
+    remaining: u64,
+}
+
+impl hyper::body::Body for FileBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        use std::task::Poll;
+        use tokio::io::AsyncRead;
+        if self.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        let want = FILE_CHUNK.min(self.remaining as usize);
+        let mut buffer = vec![0u8; want];
+        let mut read = tokio::io::ReadBuf::new(&mut buffer);
+        match std::pin::Pin::new(&mut self.file).poll_read(context, &mut read) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Some(Err(error))),
+            Poll::Ready(Ok(())) => {
+                let filled = read.filled().len();
+                if filled == 0 {
+                    // Shorter than its own metadata said. The response is
+                    // already framed by that length, so ending here is the
+                    // honest failure: the client sees a truncated body rather
+                    // than a wrong one.
+                    self.remaining = 0;
+                    return Poll::Ready(None);
+                }
+                buffer.truncate(filled);
+                self.remaining -= filled as u64;
+                Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::from(buffer)))))
+            }
+        }
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        hyper::body::SizeHint::with_exact(self.remaining)
+    }
+}
+
+/// Opens a static file and reports how many bytes it will send.
+///
+/// The length comes from the open file's own metadata rather than a separate
+/// `stat`, so the size framing the response belongs to the file being read and
+/// not to whatever was at that path a moment earlier.
+async fn open_static(path: &std::path::Path) -> std::io::Result<(tokio::fs::File, u64)> {
+    let file = tokio::fs::File::open(path).await?;
+    let length = file.metadata().await?.len();
+    Ok((file, length))
+}
+
+fn not_found() -> Response<ResponseBody> {
     Response::builder()
         .status(StatusCode::NOT_FOUND)
         .header("content-type", "text/plain; charset=utf-8")
-        .body(Full::new(Bytes::from_static(b"404 Not Found")))
+        .body(fixed(Bytes::from_static(b"404 Not Found")))
         .expect("response is well formed")
 }
 
@@ -205,7 +283,7 @@ async fn handle(
     route_pools: Vec<(String, Arc<Pool>)>,
     site: Site,
     remote_addr: String,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<ResponseBody>, Infallible> {
     let method = request.method().as_str().to_owned();
     let uri = request.uri().path().to_owned();
     // Kept because the PhpRequest below takes ownership of `uri`.
@@ -224,11 +302,17 @@ async fn handle(
         Some(docroot) => match resolve(docroot, &uri, &site.index, &site.routing) {
             Resolution::NotFound => return Ok(not_found()),
             Resolution::Static { path } => {
-                return Ok(match tokio::fs::read(&path).await {
-                    Ok(bytes) => Response::builder()
+                return Ok(match open_static(&path).await {
+                    Ok((file, length)) => Response::builder()
                         .status(StatusCode::OK)
                         .header("content-type", phrust_routing::content_type(&path))
-                        .body(Full::new(Bytes::from(bytes)))
+                        .body(
+                            FileBody {
+                                file,
+                                remaining: length,
+                            }
+                            .boxed(),
+                        )
                         .expect("response is well formed"),
                     Err(error) => {
                         tracing::warn!(%error, path = %path.display(), "static read failed");
@@ -280,7 +364,7 @@ async fn handle(
     {
         return Ok(Response::builder()
             .status(StatusCode::PAYLOAD_TOO_LARGE)
-            .body(Full::new(Bytes::from_static(b"413 Payload Too Large")))
+            .body(fixed(Bytes::from_static(b"413 Payload Too Large")))
             .expect("response is well formed"));
     }
     let body = match http_body_util::Limited::new(request.into_body(), MAX_BODY as usize)
@@ -297,7 +381,7 @@ async fn handle(
         Err(_) => {
             return Ok(Response::builder()
                 .status(StatusCode::PAYLOAD_TOO_LARGE)
-                .body(Full::new(Bytes::from_static(b"413 Payload Too Large")))
+                .body(fixed(Bytes::from_static(b"413 Payload Too Large")))
                 .expect("response is well formed"));
         }
     };
@@ -343,13 +427,13 @@ async fn handle(
             }
             // A header value hyper rejects must not panic the whole connection
             // task: fall back to a 502 the way a dispatch failure does.
-            match builder.body(Full::new(Bytes::from(php_response.body))) {
+            match builder.body(fixed(Bytes::from(php_response.body))) {
                 Ok(response) => Ok(response),
                 Err(error) => {
                     tracing::error!(%error, "PHP produced a header the server cannot send");
                     Ok(Response::builder()
                         .status(StatusCode::BAD_GATEWAY)
-                        .body(Full::new(Bytes::from_static(b"502 Bad Gateway")))
+                        .body(fixed(Bytes::from_static(b"502 Bad Gateway")))
                         .expect("response is well formed"))
                 }
             }
@@ -358,7 +442,7 @@ async fn handle(
             tracing::error!(%error, "dispatch failed");
             Ok(Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::from_static(b"502 Bad Gateway")))
+                .body(fixed(Bytes::from_static(b"502 Bad Gateway")))
                 .expect("response is well formed"))
         }
     }

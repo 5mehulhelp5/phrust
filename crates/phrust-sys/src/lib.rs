@@ -37,6 +37,7 @@ unsafe extern "C" {
     fn phrust_execute_file(filename: *const c_char) -> c_int;
     fn phrust_request_shutdown();
     fn phrust_sapi_activate();
+    fn phrust_activate_request() -> c_int;
     fn phrust_sapi_deactivate();
     fn phrust_refresh_superglobals();
     fn phrust_finish_request_output();
@@ -204,13 +205,25 @@ pub fn refresh_superglobals() {
 /// Called only by the C shim, with the zval it was handed by the engine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phrust_rs_register_variables(track_vars_array: *mut c_void) {
-    REQUEST.with(|state| {
-        for (name, value) in &state.borrow().server_vars {
-            // SAFETY: the pointers are valid C strings owned by `state`, and
-            // `track_vars_array` is the engine's own zval.
-            unsafe { phrust_register_variable(name.as_ptr(), value.as_ptr(), track_vars_array) };
-        }
-    });
+    // The borrow is released before each call into PHP, and deliberately.
+    // `php_register_variable` allocates, so a request that exhausts
+    // memory_limit here reaches zend_error_noreturn() and longjmps — past
+    // every Rust frame between the engine and this one, running no
+    // destructors. A `Ref` held across that call would never be released, and
+    // the next `borrow_mut` would panic inside an `extern "C"` function, which
+    // is an abort rather than an error.
+    let count = REQUEST.with(|state| state.borrow().server_vars.len());
+    for index in 0..count {
+        let pointers = REQUEST.with(|state| {
+            let state = state.borrow();
+            let (name, value) = &state.server_vars[index];
+            (name.as_ptr(), value.as_ptr())
+        });
+        // SAFETY: the pointers are valid C strings owned by `REQUEST`, which
+        // is not mutated while PHP is building superglobals, and
+        // `track_vars_array` is the engine's own zval.
+        unsafe { phrust_register_variable(pointers.0, pointers.1, track_vars_array) };
+    }
 }
 
 /// Invoked by PHP for each response header, as `Name: value`.
@@ -336,10 +349,11 @@ pub fn begin_request(info: &RequestInfo) -> Result<(), SysError> {
     let _ = take_output();
 
     // SAFETY: request info must be in place before `sapi_activate` sets up POST
-    // reading, and superglobals are rebuilt from both.
-    unsafe {
-        phrust_sapi_activate();
-        phrust_refresh_superglobals();
+    // reading, and superglobals are rebuilt from both. Guarded on the C side:
+    // building superglobals allocates, and a bailout here would otherwise
+    // longjmp through these Rust frames without unwinding them.
+    if unsafe { phrust_activate_request() } == 0 {
+        return Err(SysError::Fatal);
     }
 
     activate_user_ini(info);

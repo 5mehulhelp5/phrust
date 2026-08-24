@@ -57,6 +57,20 @@ pub struct Routing {
     pub static_files: bool,
     /// Directories whose missing files a script generates.
     pub fallbacks: Vec<Fallback>,
+    /// Directories, relative to the document root, where a `.php` file must
+    /// never be executed.
+    ///
+    /// Every `.php` under a document root is executable, which is the same rule
+    /// php-fpm follows and the reason Apache deployments ship a `.htaccess`
+    /// turning the engine off in the directories an application can write to —
+    /// Magento's `pub/media`, WordPress's `wp-content/uploads`. phrust cannot
+    /// read that file, because dotfiles are invisible to it by design, so the
+    /// protection has to be named here instead. Without it, any upload that
+    /// lands a `.php` in a writable directory is remote code execution.
+    ///
+    /// Matched against the script's own path under the document root, not
+    /// against the URL, so it holds however the file was addressed.
+    pub no_execute: Vec<String>,
 }
 
 impl Default for Routing {
@@ -65,6 +79,7 @@ impl Default for Routing {
             discover: true,
             static_files: true,
             fallbacks: Vec::new(),
+            no_execute: Vec::new(),
         }
     }
 }
@@ -114,7 +129,12 @@ pub enum Resolution {
 }
 
 /// Resolves a path inside a fallback directory, or `None` if it is not in one.
-fn resolve_fallback(docroot: &Path, request_path: &str, fallback: &Fallback) -> Option<Resolution> {
+fn resolve_fallback(
+    docroot: &Path,
+    request_path: &str,
+    fallback: &Fallback,
+    no_execute: &[String],
+) -> Option<Resolution> {
     let rest = request_path.strip_prefix(&fallback.prefix)?;
     let rest = if fallback.strip_version {
         strip_version_segment(rest)
@@ -137,6 +157,15 @@ fn resolve_fallback(docroot: &Path, request_path: &str, fallback: &Fallback) -> 
         let Some(real) = within(docroot, &target) else {
             return Some(Resolution::NotFound);
         };
+        // A fallback serves whatever file is there, which for a `.php` in a
+        // no-execute directory would mean handing out its source. The setting
+        // says PHP in here is not to be run; serving the code instead is not a
+        // lesser answer to that.
+        if real.extension().is_some_and(|ext| ext == "php")
+            && is_no_execute(&script_name_of(docroot, &real), no_execute)
+        {
+            return Some(Resolution::NotFound);
+        }
         return Some(Resolution::Static { path: real });
     }
 
@@ -158,6 +187,34 @@ fn resolve_fallback(docroot: &Path, request_path: &str, fallback: &Fallback) -> 
             .query
             .as_ref()
             .map(|name| format!("{name}={}", encode_query_value(rest))),
+    })
+}
+
+/// Whether a script sits in a directory that may not execute.
+///
+/// `script_name` is the path under the document root, with a leading slash.
+/// A prefix matches on a directory boundary, so `/media` covers `/media/x.php`
+/// and `/media` itself but not `/mediaxyz/x.php`, and it is written either way
+/// round — `/media` and `/media/` mean the same thing here, because an operator
+/// naming a directory should not have to think about which one this wants.
+fn is_no_execute(script_name: &str, prefixes: &[String]) -> bool {
+    prefixes.iter().any(|prefix| {
+        // Normalised rather than validated, and leading slash included: this is
+        // a security setting, and the worst outcome for one is silently doing
+        // nothing because it was written `media` instead of `/media`.
+        let prefix = prefix.trim_end_matches('/');
+        let prefix = prefix.strip_prefix('/').unwrap_or(prefix);
+        if prefix.is_empty() {
+            // An empty or "/" entry means the whole document root, which is a
+            // configuration that serves nothing. Honoured rather than ignored:
+            // silently doing less than asked is how a security setting becomes
+            // decorative.
+            return true;
+        }
+        match script_name.trim_start_matches('/').strip_prefix(prefix) {
+            Some(rest) => rest.is_empty() || rest.starts_with('/'),
+            None => false,
+        }
     })
 }
 
@@ -274,7 +331,9 @@ pub fn resolve(
     // Checked before anything else: these directories have their own rules, and
     // a miss inside them must not fall through to the front controller.
     for fallback in &routing.fallbacks {
-        if let Some(resolution) = resolve_fallback(docroot, request_path, fallback) {
+        if let Some(resolution) =
+            resolve_fallback(docroot, request_path, fallback, &routing.no_execute)
+        {
             return resolution;
         }
     }
@@ -312,6 +371,12 @@ pub fn resolve(
         }
         return if real.extension().is_some_and(|ext| ext == "php") {
             let script_name = script_name_of(docroot, &real);
+            // A directory the application can write to must not also be a
+            // directory it can be made to execute. Refused rather than served
+            // as a static file, which would hand out the source instead.
+            if is_no_execute(&script_name, &routing.no_execute) {
+                return Resolution::NotFound;
+            }
             Resolution::Script {
                 origin: Origin::Docroot,
                 path: real,
@@ -380,6 +445,7 @@ mod tests {
                 discover: false,
                 static_files: false,
                 fallbacks: Vec::new(),
+                no_execute: Vec::new(),
             },
         )
     }
@@ -524,6 +590,7 @@ mod tests {
             discover: true,
             static_files: false,
             fallbacks: Vec::new(),
+            no_execute: Vec::new(),
         };
         let Resolution::Script { script_name, path_info, .. } =
             resolve(&docroot(), "/assets/style.css", "index.php", &routing)
@@ -587,6 +654,7 @@ mod tests {
                     strip_version: false,
                 },
             ],
+            no_execute: Vec::new(),
         }
     }
 
@@ -715,6 +783,107 @@ mod tests {
                 resolve(&root, path, "index.php", &magento_routing()),
                 Resolution::NotFound,
                 "{path} escaped the document root"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_named_no_execute_does_not_run_php() {
+        // Every .php under a document root is executable, exactly as under
+        // php-fpm — which is why Apache deployments ship a .htaccess turning
+        // the engine off in the directories an application can write to.
+        // phrust cannot read that file, so the protection is named in config.
+        // Without it, an upload that lands a .php in pub/media is RCE.
+        let root = magento_root("no-execute");
+        std::fs::write(root.join("media/catalog/evil.php"), "<?php\n").unwrap();
+        let routing = Routing {
+            discover: true,
+            static_files: true,
+            fallbacks: Vec::new(),
+            no_execute: vec!["/media".to_owned()],
+        };
+
+        assert_eq!(
+            resolve(&root, "/media/catalog/evil.php", "index.php", &routing),
+            Resolution::NotFound,
+            "a script in a no-execute directory must not run"
+        );
+        // Refused outright rather than served as a static file, which would
+        // hand out the source instead of running it.
+        match resolve(&root, "/media/catalog/evil.php", "index.php", &routing) {
+            Resolution::Static { .. } => panic!("the source must not be served either"),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_no_execute_directory_does_not_hand_out_php_source_either() {
+        // A fallback prefix serves whatever file is already there, which for a
+        // .php would mean returning its source. Magento's /static/ is both a
+        // fallback prefix and a directory the deploy writes into, so the two
+        // settings meet here: "PHP in this directory is not to be run" is not
+        // satisfied by printing the code instead.
+        let root = magento_root("no-execute-fallback");
+        std::fs::write(
+            root.join("static/frontend/Magento/luma/en_US/css/leak.php"),
+            "<?php $key = 'secret';",
+        )
+        .unwrap();
+        let mut routing = magento_routing();
+        routing.no_execute = vec!["/static".to_owned()];
+
+        assert_eq!(
+            resolve(
+                &root,
+                "/static/frontend/Magento/luma/en_US/css/leak.php",
+                "index.php",
+                &routing
+            ),
+            Resolution::NotFound,
+            "a .php in a no-execute fallback directory was served as source"
+        );
+        // The ordinary asset in the same directory is untouched.
+        assert!(matches!(
+            resolve(
+                &root,
+                "/static/frontend/Magento/luma/en_US/css/styles-m.css",
+                "index.php",
+                &routing
+            ),
+            Resolution::Static { .. }
+        ));
+    }
+
+    #[test]
+    fn no_execute_matches_on_a_directory_boundary_and_leaves_the_rest_alone() {
+        let root = magento_root("no-execute-boundary");
+        std::fs::create_dir_all(root.join("mediaxyz")).unwrap();
+        std::fs::write(root.join("mediaxyz/app.php"), "<?php\n").unwrap();
+        // Written without the trailing slash here and with it below: an
+        // operator naming a directory should not have to guess which one.
+        // Written four ways an operator plausibly writes a directory. A
+        // security setting that silently does nothing because of a missing
+        // slash is the worst way for one to fail.
+        for prefix in ["/media", "/media/", "media", "media/"] {
+            let routing = Routing {
+                discover: true,
+                static_files: true,
+                fallbacks: Vec::new(),
+                no_execute: vec![prefix.to_owned()],
+            };
+            assert!(
+                matches!(
+                    resolve(&root, "/mediaxyz/app.php", "index.php", &routing),
+                    Resolution::Script { .. }
+                ),
+                "{prefix} must not capture /mediaxyz"
+            );
+            assert!(
+                matches!(
+                    resolve(&root, "/index.php", "index.php", &routing),
+                    Resolution::Script { .. }
+                ),
+                "{prefix} must leave the front controller alone"
             );
         }
     }

@@ -401,8 +401,69 @@ void phrust_sapi_activate(void)
 /* semantics, and the wrong one eventually.                                   */
 /* ------------------------------------------------------------------------ */
 
+/* The directives the last request's .user.ini applied, so they can be put back
+ * before the next one.
+ *
+ * Nothing else puts them back. zend_ini_deactivate() is what normally does it,
+ * and it runs only inside php_request_shutdown(), which a reused child never
+ * calls — so a directive applied for one directory stayed applied for every
+ * later request that child served. A single hit on a directory carrying
+ * auto_prepend_file would prepend that script to the whole site until the
+ * child retired.
+ *
+ * Restoring by name rather than calling zend_ini_deactivate() is the point:
+ * that reverts *every* modified entry, including an ini_set() a worker script
+ * made once at boot, which it is entitled to keep. zend_restore_ini_entry()
+ * looks the name up in EG(modified_ini_directives), so anything phrust did not
+ * apply is left alone, and a name that is not modified is a harmless no-op. */
+static char **ri_user_ini_names = NULL;
+static size_t ri_user_ini_count = 0;
+
+static void phrust_restore_user_ini(void)
+{
+    for (size_t i = 0; i < ri_user_ini_count; i++) {
+        zend_string *name =
+            zend_string_init(ri_user_ini_names[i], strlen(ri_user_ini_names[i]), 0);
+        zend_restore_ini_entry(name, ZEND_INI_STAGE_DEACTIVATE);
+        zend_string_release(name);
+        free(ri_user_ini_names[i]);
+    }
+    free(ri_user_ini_names);
+    ri_user_ini_names = NULL;
+    ri_user_ini_count = 0;
+}
+
+/* Records the names in one parsed .user.ini. A directive named by both a file
+ * and one closer to the script is recorded twice; restoring it twice is
+ * harmless, because the first restore returns it to the value it had before
+ * either file was applied and removes it from the modified set. */
+static void phrust_remember_user_ini(HashTable *parsed)
+{
+    zend_string *key;
+    ZEND_HASH_FOREACH_STR_KEY(parsed, key) {
+        if (key == NULL) {
+            continue;
+        }
+        char **grown =
+            realloc(ri_user_ini_names, (ri_user_ini_count + 1) * sizeof(char *));
+        if (grown == NULL) {
+            return;
+        }
+        ri_user_ini_names = grown;
+        char *copy = strdup(ZSTR_VAL(key));
+        if (copy == NULL) {
+            return;
+        }
+        ri_user_ini_names[ri_user_ini_count++] = copy;
+    } ZEND_HASH_FOREACH_END();
+}
+
 void phrust_activate_user_ini(const char *docroot, const char *script_path)
 {
+    /* First, and before any early return: a request that reaches a directory
+     * with no .user.ini at all must still not inherit the last one's. */
+    phrust_restore_user_ini();
+
     if (docroot == NULL || script_path == NULL) {
         return;
     }
@@ -450,6 +511,7 @@ void phrust_activate_user_ini(const char *docroot, const char *script_path)
         zend_hash_init(&parsed, 8, NULL, config_zval_dtor, 1);
         if (php_parse_user_ini_file(path, PG(user_ini_filename), &parsed) == SUCCESS) {
             php_ini_activate_config(&parsed, PHP_INI_PERDIR, PHP_INI_STAGE_HTACCESS);
+            phrust_remember_user_ini(&parsed);
         }
         zend_hash_destroy(&parsed);
 
@@ -488,6 +550,34 @@ void phrust_refresh_superglobals(void)
     }
 
     php_hash_environment();
+}
+
+int phrust_activate_request(void)
+{
+    /* volatile: the value is written inside a setjmp scope and read after a
+     * longjmp may have jumped back into it. */
+    volatile int ok = 1;
+
+    /* Both of these run engine code that can bail out. sapi_activate() sets up
+     * the request-body stream, and php_hash_environment() builds $_SERVER,
+     * $_GET and $_POST — all of which allocate, so a request that exhausts
+     * memory_limit here reaches zend_error_noreturn(). Unguarded, that longjmp
+     * unwinds straight through the Rust frames that called this, running none
+     * of their destructors; one of them holds a borrow that would then never be
+     * released, turning the next request into an abort. Catching it at the C
+     * boundary keeps the unwind on this side of the language edge.
+     *
+     * zend_try and not zend_first_try: in worker mode this is reached from
+     * inside the VM, where EG(bailout) already holds an address that has to be
+     * restored rather than discarded. */
+    zend_try {
+        phrust_sapi_activate();
+        phrust_refresh_superglobals();
+    } zend_catch {
+        ok = 0;
+    } zend_end_try();
+
+    return ok;
 }
 
 /* Errors that mean the script genuinely failed, as opposed to finishing early.
