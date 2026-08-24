@@ -442,6 +442,25 @@ pub(crate) fn read_request(
         _ => version != "HTTP/1.0",
     };
 
+    // An absolute-form target — `GET http://host/path` — is one a server has to
+    // accept (RFC 7230 §5.3.2), and only its path belongs to routing. The
+    // master receives this already resolved by hyper, so a child that routed on
+    // the whole string would run a different script for the same request. The
+    // resolution rules are shared between them precisely so that cannot happen.
+    let target = match target.split_once("://") {
+        Some((_, authority_and_path)) => match authority_and_path.find('/') {
+            Some(slash) => authority_and_path[slash..].to_owned(),
+            None => "/".to_owned(),
+        },
+        None => target,
+    };
+    // A fragment is not part of a request target — clients do not send one and
+    // hyper drops it — so keeping it would route on a path the master never
+    // sees. Stripped before the query, because a fragment comes after it.
+    let target = match target.split_once('#') {
+        Some((before, _)) => before.to_owned(),
+        None => target,
+    };
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path.to_owned(), query.to_owned()),
         None => (target, String::new()),
@@ -867,6 +886,30 @@ mod tests {
     // lenient) is how that disagreement happens, so ambiguous framing is
     // refused here rather than resolved by guessing.
     // ---------------------------------------------------------------------
+
+    #[test]
+    fn an_absolute_form_target_routes_on_its_path_like_the_master_does() {
+        // RFC 7230 §5.3.2 requires a server to accept `GET http://host/path`.
+        // The master gets the path from hyper, already resolved; the child
+        // routed on the whole string, so one request named a different script
+        // depending on which of them answered it — and phrust-routing exists
+        // on the premise that the answer cannot depend on that.
+        let absolute = request(b"GET http://example.com/static/a.css?v=1 HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert_eq!(absolute.path, "/static/a.css");
+        assert_eq!(absolute.query, "v=1");
+
+        let bare = request(b"GET http://example.com HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert_eq!(bare.path, "/", "an authority with no path is the root");
+    }
+
+    #[test]
+    fn a_fragment_is_not_part_of_the_path() {
+        // Clients do not send fragments and hyper drops them, so a child that
+        // kept one would route on a path the master never sees.
+        let request = request(b"GET /a#/../../b HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert_eq!(request.path, "/a");
+        assert_eq!(request.query, "");
+    }
 
     #[test]
     fn two_content_length_headers_are_refused() {

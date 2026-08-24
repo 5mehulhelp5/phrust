@@ -128,7 +128,16 @@ fn resolve_fallback(docroot: &Path, request_path: &str, fallback: &Fallback) -> 
     let target = safe_join(docroot, &wanted)?;
 
     if target.is_file() {
-        return Some(Resolution::Static { path: target });
+        // The same filesystem check the main path makes, and for a stronger
+        // reason. `safe_join` refuses `../`, but only the filesystem knows
+        // where a symlink points — and a fallback directory is exactly where
+        // the application is allowed to write, so it is the likeliest place
+        // for one to be planted. Without this, a fallback prefix was the one
+        // way out of the document root.
+        let Some(real) = within(docroot, &target) else {
+            return Some(Resolution::NotFound);
+        };
+        return Some(Resolution::Static { path: real });
     }
 
     let script = docroot.join(&fallback.script);
@@ -143,11 +152,42 @@ fn resolve_fallback(docroot: &Path, request_path: &str, fallback: &Fallback) -> 
         // `rest` is the already-percent-encoded URL tail; static.php's
         // $_GET[resource] decodes it once, so it must be passed through exactly
         // as received. Re-encoding here would double-escape (a%20b -> a%2520b).
+        // Only the characters that mean something *to a query string* are
+        // escaped, so the value stays one parameter — see `encode_query_value`.
         query: fallback
             .query
             .as_ref()
-            .map(|name| format!("{name}={rest}")),
+            .map(|name| format!("{name}={}", encode_query_value(rest))),
     })
+}
+
+/// Escapes the characters that are structural in a query string.
+///
+/// The requested path is handed to a fallback script as `resource=<path>`, and
+/// the path comes from the client. Passed through raw, a `&` in it starts a
+/// second parameter and a `=` gives that parameter a value — so a request for
+/// `/static/a.css&resource=/etc/passwd` writes a second `resource=`, and PHP's
+/// last-one-wins parsing prefers it. The generator would then be reading a path
+/// the client chose rather than the one it was asked for.
+///
+/// Only those characters are touched. Everything else, percent-escapes
+/// included, is passed through exactly as received, because the value is
+/// decoded once on the PHP side and re-encoding it here would double-escape
+/// (`a%20b` becoming `a%2520b`). `+` is escaped for the same reason as `&`:
+/// PHP decodes it to a space, so a path containing one would arrive wrong.
+fn encode_query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("%26"),
+            '=' => out.push_str("%3D"),
+            '+' => out.push_str("%2B"),
+            '#' => out.push_str("%23"),
+            ';' => out.push_str("%3B"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Drops a leading `version.../` segment.
@@ -676,6 +716,64 @@ mod tests {
                 Resolution::NotFound,
                 "{path} escaped the document root"
             );
+        }
+    }
+
+    #[test]
+    fn a_symlink_inside_a_fallback_directory_cannot_escape_the_document_root() {
+        // The main path refuses this and the fallback path did not, which made
+        // a fallback prefix the one way out of the document root. It matters
+        // because a fallback directory is precisely where the application is
+        // allowed to write: on Magento, `pub/media` is writable by the store.
+        let root = magento_root("fallback-symlink");
+        let secret = std::env::temp_dir().join("phrust-fallback-symlink-secret.txt");
+        std::fs::write(&secret, "DB_PASSWORD=hunter2").unwrap();
+        std::os::unix::fs::symlink(&secret, root.join("media/catalog/note.txt")).unwrap();
+
+        assert_eq!(
+            resolve(&root, "/media/catalog/note.txt", "index.php", &magento_routing()),
+            Resolution::NotFound,
+            "a fallback directory followed a symlink out of the document root"
+        );
+    }
+
+    #[test]
+    fn a_fallback_query_cannot_carry_an_injected_parameter() {
+        // The path is handed to the generator as `resource=<tail>`. `&` and `=`
+        // are structural in a query string, so a raw tail lets the client write
+        // a second `resource=`, and PHP's last-one-wins parsing prefers it —
+        // handing the asset generator a path the client chose.
+        let root = magento_root("fallback-query-injection");
+        match resolve(
+            &root,
+            "/static/a.css&resource=/etc/passwd",
+            "index.php",
+            &magento_routing(),
+        ) {
+            Resolution::Script { query: Some(query), .. } => assert!(
+                !query.contains('&'),
+                "the client injected a second query parameter: {query}"
+            ),
+            other => panic!("expected the fallback script, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_fallback_query_still_reaches_php_as_the_path_that_was_asked_for() {
+        // The other side of the escaping above: an ordinary asset path, and one
+        // carrying a percent-escape, must arrive intact. PHP decodes the query
+        // once, so what is passed through must be encoded exactly once.
+        let root = magento_root("fallback-query-intact");
+        for (request, expected) in [
+            ("/static/css/a.css", "resource=css/a.css"),
+            ("/static/css/a%20b.css", "resource=css/a%20b.css"),
+        ] {
+            match resolve(&root, request, "index.php", &magento_routing()) {
+                Resolution::Script { query, .. } => {
+                    assert_eq!(query.as_deref(), Some(expected), "for {request}");
+                }
+                other => panic!("expected the fallback script for {request}, got {other:?}"),
+            }
         }
     }
 

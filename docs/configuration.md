@@ -119,7 +119,21 @@ busted on deploy. That segment is not part of the path on disk, and without
 stripping it every asset 404s.
 
 A fallback directory is not an exemption from the document root: the same
-traversal, symlink and dotfile refusals apply, and there is a test that says so.
+traversal, symlink and dotfile refusals apply, and there is a test for each.
+The symlink half of that was a claim before it was true — the fallback path
+resolved the file without asking the filesystem where it actually led, so a
+symlink planted inside the prefix was followed out of the document root. That
+matters more here than anywhere else, because a fallback directory is exactly
+where the application is allowed to write: on Magento, the store owns
+`pub/media`.
+
+The path handed to `script` is escaped where it has to be. It reaches PHP
+percent-encoded exactly as the client sent it, decoded once by `$_GET`, with
+the characters that are structural in a query string — `&`, `=`, `+`, `#`, `;`
+— escaped so the value stays a single parameter. Without that, a request for
+`/static/a.css&resource=/etc/passwd` wrote a second `resource=` that PHP's
+last-one-wins parsing preferred, and the generator read a path the client
+chose rather than the one it was asked for.
 
 ### `.user.ini`
 

@@ -79,16 +79,32 @@ PHP_FUNCTION(phrust_handle_request)
      * Symfony's Runtime all end a perfectly good response with it. In worker
      * mode it must end the *request*, not the worker.
      *
-     * Catching the bailout is not enough on its own. zend_bailout() longjmps
-     * out of the handler's VM frames without unwinding them, so EG's execute
-     * state still points into the abandoned call when control lands back here.
-     * Returning into the worker's `while` loop from that state took the child
-     * down with it — every request booted a fresh application and worker mode
-     * quietly degraded into fork-per-request.
+     * zend_bailout() longjmps out of the handler's VM frames without unwinding
+     * them, so EG's execute state still points into the abandoned call when
+     * control lands back here. Returning into the worker's `while` loop from
+     * that state took the child down with it — every request booted a fresh
+     * application and worker mode quietly degraded into fork-per-request.
      *
-     * Snapshotting the VM stack and restoring it in the catch is what lets the
-     * loop keep running. */
-    zend_first_try {
+     * `zend_try` and not `zend_first_try`, which is the rule for an entry point
+     * called from Rust and exactly wrong here. This is a PHP function: the VM
+     * called it, so EG(bailout) already holds php_execute_script's address.
+     * zend_first_try expands to `EG(bailout)=NULL; zend_try`, so the save that
+     * zend_try makes captures NULL, and zend_end_try restores NULL — the outer
+     * address is destroyed by the first request and never comes back. Any
+     * later bailout that is not inside a nested zend_try then reaches
+     * `if (!EG(bailout))` in _zend_bailout(), prints "Bailed out without a
+     * bailout address!" and calls exit(-1) — running atexit handlers and PHP's
+     * module shutdown inside a forked child, which is precisely what the
+     * zygote uses _exit() everywhere else to prevent.
+     *
+     * The window is not theoretical: phrust_rs_worker_next_request() runs
+     * before this point and builds the superglobals, which is where a request
+     * that exhausts memory_limit bails out.
+     *
+     * NOTE: the catch below contains the bailout so the worker survives, but
+     * it does not repair EG's execute state. See docs/internals/failure-model.md
+     * for what that means and what it does not. */
+    zend_try {
         if (zend_call_function(&fci, &fcc) == SUCCESS) {
             zval_ptr_dtor(&retval);
         }
@@ -399,8 +415,13 @@ void phrust_activate_user_ini(const char *docroot, const char *script_path)
     while (root_len > 1 && docroot[root_len - 1] == '/') {
         root_len--;
     }
-    /* A script outside the document root is not covered by its .user.ini. */
-    if (strncmp(script_path, docroot, root_len) != 0) {
+    /* A script outside the document root is not covered by its .user.ini.
+     * Compared on a path boundary, so that a document root of /srv/app does
+     * not also match a script under /srv/apple — routing should never hand us
+     * one, and a prefix test that can be wrong about which tree a script is in
+     * should not be what stands between them. */
+    if (strncmp(script_path, docroot, root_len) != 0
+        || (script_path[root_len] != '/' && script_path[root_len] != '\0')) {
         return;
     }
 

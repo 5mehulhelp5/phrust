@@ -165,13 +165,16 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                         query,
                         ..
                     }) => (path, script_name, path_info, query),
-                    // Answered without PHP; if the client is done, drop it.
                     _ => {
-                        if !request.keep_alive {
-                            *incoming.borrow_mut() = None;
-                        }
                         if docroot.is_none() {
-                            // Single-handler mode: run the fixed handler.
+                            // Single-handler mode: nothing is resolved per
+                            // request, so this arm is every request rather than
+                            // an unusual one. The connection must survive until
+                            // the response is written — dropping it here left
+                            // PHP running to completion, side effects and all,
+                            // with nowhere to send the answer. It is closed
+                            // after the write instead, where keep-alive is
+                            // already handled.
                             counter.set(counter.get() + 1);
                             let info = phrust_php::HttpRequest {
                                 method: request.method,
@@ -184,6 +187,11 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                                 path_info: String::new(),
                             };
                             return phrust_php::request_info(&info, &handler).ok();
+                        }
+                        // Already answered without PHP — a static file or a
+                        // refusal. If the client is done, drop it.
+                        if !request.keep_alive {
+                            *incoming.borrow_mut() = None;
                         }
                         continue;
                     }

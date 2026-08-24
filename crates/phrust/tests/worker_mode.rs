@@ -558,6 +558,61 @@ fn a_self_serving_child_serves_static_files_without_php() {
 }
 
 #[test]
+fn a_direct_worker_with_a_fixed_handler_answers_a_closing_client() {
+    // `--handler` with no document root means nothing is resolved per request,
+    // so the "answered without PHP" arm is *every* request rather than an
+    // unusual one — and it dropped the connection before PHP ran whenever the
+    // client asked to close. PHP still ran to completion, side effects and all,
+    // and the response went nowhere: a bare EOF, only for `Connection: close`
+    // and HTTP/1.0 clients, so it presented as intermittent.
+    let port = 18194;
+    let worker = workspace("fixtures/direct/worker.php");
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
+        .args([
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &worker,
+            "--worker",
+            &worker,
+            "--mode",
+            "worker",
+            "--direct",
+            "true",
+            "--children",
+            "1",
+        ])
+        .spawn()
+        .expect("spawn phrust");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && get(port).0 != 200 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let output = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "--max-time",
+            "20",
+            "-H",
+            "Connection: close",
+            &format!("http://127.0.0.1:{port}/"),
+        ])
+        .output()
+        .expect("curl");
+    let body = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    server.kill().ok();
+    server.wait().ok();
+
+    assert!(
+        body.contains("boot="),
+        "a client that asked to close got no response, though PHP ran: {body:?}"
+    );
+}
+
+#[test]
 fn direct_mode_keeps_a_connection_alive_across_requests() {
     // Without keep-alive every request would pay a fresh TCP handshake, which
     // is most of what direct mode set out to save.

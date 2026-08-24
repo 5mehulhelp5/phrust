@@ -744,3 +744,111 @@ worker that is gone.
 
 Only direct mode is affected: with the master in the request path, hyper parses.
 Documented in [worker mode](docs/worker-mode.md#where-this-request-ends-and-the-next-begins).
+
+### A security review of the boundary, and five things it found
+
+The routing crate is the security boundary — it decides whether a URL becomes a
+file, a script, or a refusal, and both the master and a direct-mode child call
+it — and it had never been reviewed as one. Nor had the master's response path.
+Each finding below was reproduced by a test that failed first.
+
+- **A symlink inside a fallback directory escaped the document root.** The main
+  path asks the filesystem where a path really leads and refuses anything
+  outside the root; the fallback path never did, so it returned the file and
+  the master read it. That is an arbitrary file read, and a fallback directory
+  is the worst place to have one: it is exactly where the application is
+  allowed to write, so on Magento the store itself owns `pub/media`. A symlink
+  planted there reached `app/etc/env.php` — database password and crypt key —
+  through a URL. `docs/configuration.md` claimed this refusal already applied
+  and named a test for it; the test covered `../` only.
+- **The path handed to a fallback script could carry an injected parameter.**
+  It arrives as `resource=<path>`, built by concatenation from the raw URL tail,
+  and `&` and `=` are structural in a query string. `/static/a.css&resource=/etc/passwd`
+  therefore wrote a second `resource=`, which PHP's last-one-wins parsing
+  prefers — so the asset generator read a path the client chose. Those
+  characters are now escaped, and the escaping is deliberately narrow: the tail
+  is still passed through encoded exactly once, because PHP decodes it once.
+- **PHP could frame the master's responses.** Every header the application set
+  was copied onto the response, `Content-Length` included, so hyper wrote the
+  application's number while framing the body that actually existed. A
+  keep-alive client or a proxy then read the remainder as the start of the next
+  response — response splitting, against whoever's request came next on that
+  connection. A child serving its own socket has always stripped these headers,
+  with a comment saying why; the master did not. The two now agree.
+- **The master had no header-read timeout.** hyper has a 30-second default and
+  drops it silently unless a timer is installed, which phrust never did — so a
+  connection that sent half a header block held a task and its buffers
+  indefinitely, with nothing above the accept loop capping how many could
+  exist. It now enforces ten seconds, the same bound a child calls the request
+  head.
+- **An over-sized or aborted body was served as an empty one.** A chunked upload
+  past the 32 MB ceiling declares no `Content-Length`, so the early refusal
+  never fired, and the error path replaced the body with an empty vector and ran
+  the request anyway — a truncated checkout arriving as a deliberate one. It is
+  refused with `413` now, and the comment that claimed truncation says what
+  actually happens.
+
+Also fixed, from the same review: a direct-mode child routed on the whole of an
+absolute-form target (`GET http://host/path`, which a server has to accept) and
+kept URL fragments, where the master takes the path hyper resolved. One request
+could therefore name a different script depending on which of them answered it,
+which is the one thing sharing the resolution crate exists to prevent.
+
+Still open from that review, and not fixed here: a static file is read whole
+into memory with no ceiling, so a large asset plus concurrency can exhaust the
+master; and any `.php` under the document root executes, including one written
+into an upload directory, where Apache deployments rely on a `.htaccess` phrust
+deliberately cannot see. Both need design rather than a patch.
+
+### A review of the engine and fork paths, and one bug that would have exited a child
+
+The FFI shim and the fork paths had never been reviewed either. The worst thing
+it found is a single token.
+
+- **`phrust_handle_request()` used `zend_first_try`, which destroyed PHP's
+  bailout address.** Every entry point *called from Rust* must use it, and
+  `docs/internals/sapi-lifecycle.md` states that rule with no exceptions. This
+  entry point is not called from Rust: it is a PHP function, called by the VM,
+  underneath `php_execute_script`'s own `zend_try`. `zend_first_try` expands to
+  `EG(bailout)=NULL; zend_try`, so the address `zend_try` saved was `NULL` and
+  `zend_end_try` restored `NULL` — the outer bailout address was destroyed by
+  the first request and never came back. A later `zend_bailout()` not inside a
+  nested `zend_try` would then reach `if (!EG(bailout))` in `_zend_bailout()`,
+  print *"Bailed out without a bailout address!"* and call `exit(-1)` — running
+  atexit handlers and PHP's module shutdown **inside a forked child**, which is
+  exactly what the zygote uses `_exit()` everywhere else to prevent. The window
+  is real: superglobals are built before that guard, which is where a request
+  that exhausts `memory_limit` bails out. Now `zend_try`, which saves and
+  restores whatever the caller had.
+- **A comment described protection that was not there.** It said snapshotting
+  and restoring the VM stack is what lets the worker loop keep running; there is
+  no such code and never was — the `zend_catch` is empty. Worse, the failure
+  model documented that a child exits after a PHP fatal, which is true in
+  `request-cycle` and `fork-per-request` and false in `worker`, where the child
+  keeps serving from an interpreter this project's own documentation calls
+  untrustworthy. Both now say what actually happens, including why worker mode
+  makes that trade and what bounds it. **The behaviour is unchanged and the
+  question is open**: retiring a worker after a fatal costs a full bootstrap,
+  so whether to do it is a decision about the application, not the server.
+
+Reported by the same review and **not addressed here**, because each needs a
+decision rather than a patch: `.user.ini` directives are activated per request
+and never deactivated in worker mode, so one request to a directory with an
+`auto_prepend_file` applies it to every later request that child serves; a
+direct-mode child configured with `php.handler` and no docroot runs the handler
+and then discards the response for `Connection: close` clients; a single
+transient `wait()` or `fork()` failure in the zygote's supervise loop takes the
+whole pool down; and the same longjmp that motivates the fix above can unwind
+through Rust frames holding a `RefCell` borrow.
+- The document-root prefix test for `.user.ini` compared bytes without a path
+  boundary, so a root of `/srv/app` also matched a script under `/srv/apple`.
+  Routing should never hand it one, but a prefix test that can be wrong about
+  which tree a script is in should not be what stands between them.
+- **A direct-mode worker with a fixed handler discarded the response for any
+  client that asked to close.** With `php.handler` and no document root nothing
+  is resolved per request, so the "answered without PHP" path is *every*
+  request — and it dropped the connection before running the handler. PHP then
+  ran to completion, side effects included, and the response had nowhere to go:
+  the client saw a bare EOF. Keep-alive requests were fine, so it presented as
+  intermittent. The connection is now closed after the response is written,
+  where keep-alive was already being handled.

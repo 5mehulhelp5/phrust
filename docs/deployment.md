@@ -157,6 +157,23 @@ where it belongs.
 - **One worker script per pool.** An application binding an area for the life of
   a process needs `[[pool.route]]` per area — see
   [worker mode](worker-mode.md#one-worker-per-area).
+- **Any `.php` under the document root executes.** There is no way to mark a
+  directory non-executable, and `.htaccess` is never read — dotfiles are
+  invisible by design. Apache deployments of Magento and WordPress rely on a
+  `php_flag engine off` in exactly the directories the application can write to,
+  and phrust does not see it. If your application accepts uploads, either keep
+  them outside the document root, put a proxy in front that refuses `.php`
+  under them, or configure a `[[routing.fallback]]` for that prefix — which
+  serves files there rather than executing them.
+- **A static file is read whole into memory before it is sent.** There is no
+  ceiling and no streaming, so a large asset multiplied by concurrency is the
+  master's memory. Serve big files from the proxy, or keep them out of the
+  document root.
+- **A worker that takes a PHP fatal keeps serving.** In the other modes the
+  child exits and is replaced; a resident worker holds the booted application,
+  so it does not. See
+  [the failure model](internals/failure-model.md#except-in-worker-mode-where-it-does-not-exit)
+  for what that costs and why `requests_per_child` matters more under `worker`.
 - **Linux only.** The design depends on `fork()` semantics.
 
 ## Before you put a customer on it

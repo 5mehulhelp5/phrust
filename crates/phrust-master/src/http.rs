@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use phrust_proto::PhpRequest;
 use tokio::net::TcpListener;
 
@@ -27,6 +27,15 @@ pub struct Site {
     /// How request paths are turned into scripts.
     pub routing: Routing,
 }
+
+/// Wall clock a client gets to deliver its request line and headers.
+///
+/// The same bound a child enforces in direct mode, and the same reasoning:
+/// slowloris is a total-time attack, so only a total-time bound ends it. The
+/// master is far less exposed than a child — a stalled connection here costs a
+/// task rather than a whole interpreter — but "less exposed" is not "bounded",
+/// and nothing else caps how many stalled connections may exist at once.
+const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Failures that stop the server.
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +89,15 @@ pub async fn serve(
                 )
             });
             if let Err(error) = hyper::server::conn::http1::Builder::new()
+                // hyper has a 30-second header-read timeout and drops it
+                // silently unless a timer is installed, so without this line
+                // there was no bound at all: a connection that sent half a
+                // header block held a task and its buffers indefinitely, and
+                // nothing above the accept loop caps how many of those exist.
+                // The child enforces the same bound for the same reason and
+                // calls it the request head; this is that number.
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEAD_TIMEOUT)
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
@@ -137,6 +155,24 @@ async fn drain(pools: &[Arc<Pool>], grace: std::time::Duration) {
         grace_seconds = grace.as_secs(),
         "grace period expired with requests still running; abandoning them"
     );
+}
+
+/// Whether a header from PHP describes the framing of the response.
+///
+/// Framing is the server's to decide, and an application that sets its own is
+/// describing a different response than the one being sent. A `Content-Length`
+/// from PHP is the dangerous case: hyper writes the number the application
+/// gave while framing the body that actually exists, so a keep-alive client or
+/// a proxy reads the remainder as the start of the next response — response
+/// splitting, against whoever's request is next on that connection.
+///
+/// A child serving its own socket already drops these, for the same reason and
+/// with the same list; see `write_response` in phrust-zygote. The master and a
+/// child must not disagree about something this load-bearing.
+fn is_framing_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("transfer-encoding")
 }
 
 /// Whether `path` belongs to the route pool mounted at `prefix`.
@@ -232,7 +268,8 @@ async fn handle(
 
     // Cap the buffered body so a client cannot stream unbounded data into the
     // master's memory. A declared Content-Length over the cap is refused before
-    // reading; an undeclared body is truncated at the same ceiling.
+    // reading; an undeclared body that reaches the same ceiling is refused when
+    // it gets there, rather than truncated and served as though it were whole.
     const MAX_BODY: u64 = 32 * 1024 * 1024;
     if let Some(len) = request
         .headers()
@@ -251,7 +288,18 @@ async fn handle(
         .await
     {
         Ok(collected) => collected.to_bytes().to_vec(),
-        Err(_) => Vec::new(),
+        // Over the cap, or the client stopped sending. Running the request
+        // anyway with an empty body is the dangerous answer: a chunked upload
+        // past the ceiling declares no Content-Length, so the check above
+        // never fires, and the endpoint would see a well-formed request with
+        // empty $_POST rather than a refusal — a truncated checkout that looks
+        // like an intentional one.
+        Err(_) => {
+            return Ok(Response::builder()
+                .status(StatusCode::PAYLOAD_TOO_LARGE)
+                .body(Full::new(Bytes::from_static(b"413 Payload Too Large")))
+                .expect("response is well formed"));
+        }
     };
 
     let php_request = PhpRequest {
@@ -288,6 +336,9 @@ async fn handle(
             let mut builder = Response::builder()
                 .status(StatusCode::from_u16(php_response.status).unwrap_or(StatusCode::OK));
             for (name, value) in &php_response.headers {
+                if is_framing_header(name) {
+                    continue;
+                }
                 builder = builder.header(name, value);
             }
             // A header value hyper rejects must not panic the whole connection
@@ -315,7 +366,41 @@ async fn handle(
 
 #[cfg(test)]
 mod tests {
-    use super::route_matches;
+    use super::{is_framing_header, route_matches};
+
+    #[test]
+    fn php_does_not_get_to_frame_the_response() {
+        // A Content-Length from the application described a body that is not
+        // the one being sent, and hyper wrote it verbatim: the peer then read
+        // the rest of the real body as the next response. The child has always
+        // dropped these; the master forwarded them.
+        for name in [
+            "content-length",
+            "Content-Length",
+            "CONTENT-LENGTH",
+            "connection",
+            "Connection",
+            "transfer-encoding",
+            "Transfer-Encoding",
+        ] {
+            assert!(is_framing_header(name), "{name} must not come from PHP");
+        }
+    }
+
+    #[test]
+    fn every_other_header_still_reaches_the_client() {
+        // The application owns its own headers; only framing is the server's.
+        for name in [
+            "content-type",
+            "set-cookie",
+            "location",
+            "cache-control",
+            "x-content-length-note",
+            "content-encoding",
+        ] {
+            assert!(!is_framing_header(name), "{name} must reach the client");
+        }
+    }
 
     #[test]
     fn a_route_prefix_matches_on_segment_boundaries() {
