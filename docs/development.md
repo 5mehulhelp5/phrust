@@ -107,10 +107,16 @@ warming each until its throughput settles. The current numbers and what they mea
 are in [benchmarks](benchmarks.md).
 
 The point of running it every time is to find out whether phrust is faster, not
-to confirm that it is. It is currently 1.2-1.4x behind FrankenPHP in worker mode, and the profile says
-why: the master burns two cores relaying requests while the children sit idle a
-quarter of the time. A change that takes the master out of the request path is
-worth more than any number of micro-optimisations elsewhere.
+to confirm that it is. On Symfony and Laravel it is currently 1.2-1.4x behind
+FrankenPHP in worker mode, and the profile said why: the master burned two cores
+relaying requests while the children sat idle a quarter of the time. `pool.direct`
+is that change — it takes the master out of the request path and is worth about
+1.8x — and FrankenPHP is still about 1.37x ahead of it.
+
+That deficit is a roughly fixed per-request cost, so it decides a benchmark whose
+response is a few bytes and disappears on one that is not: the same comparison
+running a resident Magento application on both servers is a tie. Neither result
+excuses the other, and both are in [benchmarks](benchmarks.md).
 
 Two things the script checks that a throughput number alone would not:
 

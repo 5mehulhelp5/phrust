@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test suite
+    runs-on: ubuntu-latest
+    # The image build plus a cold workspace compile is the slow part; the tests
+    # themselves are quick. Generous rather than tight, so a cache miss is not
+    # reported as a failure.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Everything runs in the dev image for the same reason it does locally:
+      # phrust links against libphp.so and compiles a C shim against PHP's
+      # headers, and no runner ships either. See docs/development.md.
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the dev image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: phrust-dev:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # --test-threads=1 is mandatory, not a preference: PHP's engine state is
+      # process-global, so parallel tests would start and end PHP requests on
+      # top of each other. docs/development.md explains why this will not change.
+      #
+      # The pool-growth test is skipped here and run alone below. It measures a
+      # PSS plateau against a 512 kB ceiling over 800 requests, which a
+      # contended back-to-back suite run perturbs; it has produced a false
+      # regression alarm before. Run on its own it is a real signal.
+      - name: Test
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci \
+            cargo test --workspace -- --test-threads=1 \
+              --skip the_default_pool_does_not_grow_for_any_request_shape
+
+      - name: The pool-growth test, on its own
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci \
+            cargo test -p phrust --test memory -- --test-threads=1 \
+              the_default_pool_does_not_grow_for_any_request_shape
+
+  docs:
+    name: Docs build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # The book needs no PHP, so it does not need the container.
+      - name: Install mdBook
+        run: cargo install mdbook --locked
+      - name: Build the book
+        run: mdbook build

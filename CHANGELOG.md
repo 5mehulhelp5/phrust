@@ -678,3 +678,30 @@ yet found. All of it is confined to `requests_per_child != 1`.
   Markdown changed — the files stay readable in place and on GitHub, which is
   why mdBook and not a format that owns the source.
 - Documented in [development](docs/development.md#the-docs-as-html).
+
+### Ready to be released
+
+- **`LICENSE`.** The workspace has declared `license = "MIT"` since the first
+  commit and the README has said MIT since it existed, but the licence text was
+  never in the repository — so the one thing a reader needs in order to use any
+  of this was the one thing missing.
+- **CI.** `.github/workflows/ci.yml` builds the dev image and runs the whole
+  suite in it, `--test-threads=1`, on every pull request and every push to
+  `main`, plus a second job that builds the book. The documentation has been
+  claiming verification in CI; now that claim is true where anyone can check it.
+  The pool-growth memory test runs as its own step rather than inside the suite:
+  it measures a PSS plateau over 800 requests and a contended back-to-back run
+  perturbs it, which has produced a false regression alarm before.
+- **`docs/benchmarks.md` opens with what currently stands.** The document is a
+  chronological notebook and some of its headlines have been withdrawn by later
+  runs — the "30% faster on Magento" became a tie once all three servers shared
+  one php.ini — so a reader skimming from the top could quote a number the
+  project no longer claims. The summary is dated, links each row to the run and
+  its caveats, and says outright that unmodified Magento gains one binary rather
+  than requests per second, while the order of magnitude belongs to the resident
+  worker architecture that phrust runs unpatched.
+- The FrankenPHP comparison in [development](docs/development.md) said phrust
+  was 1.2-1.4x behind and recommended taking the master out of the request path.
+  That change shipped as `pool.direct`; the paragraph now says so, scopes the
+  figure to Symfony and Laravel, and notes that the same comparison on a real
+  Magento page is a tie.

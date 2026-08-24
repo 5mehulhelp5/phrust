@@ -68,4 +68,4 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 
 ## Licence
 
-MIT
+[MIT](LICENSE)

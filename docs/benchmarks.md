@@ -5,6 +5,56 @@
 > that matters: phrust's case rests on application compatibility, not on
 > winning microbenchmarks.
 
+## Where things stand
+
+Everything below this section is a **dated lab notebook, in chronological
+order**, and some of its headlines have since been withdrawn by a later, better
+measurement — an earlier "30% faster on Magento" became a tie once all three
+servers ran on one shared php.ini, and an earlier "39% slower" predates worker
+mode entirely. Those entries stay, because a result that was believed and then
+overturned is part of the record. **This table is what currently stands.** Each
+row links to the run that produced it, where its caveats are.
+
+### Magento 2.4, sample data, production mode
+
+| workload | result | measured |
+|---|---|---|
+| Unmodified Magento, full page cache off — `request-cycle` against the stack a shop runs today | **136.5 req/s against nginx + php-fpm's 136.8. A tie**, ranges fully overlapping. FrankenPHP classic 73.1, about 1.87× behind both. | [2026-08-21](#2026-08-21--magento-against-the-stack-people-actually-run) |
+| A resident Magento worker (mcube, unpatched), full page cache on | **957.5 req/s against nginx + php-fpm's 129.2 — 7.4×.** | [2026-08-22](#2026-08-22--a-resident-magento-worker-and-what-it-is-worth) |
+| The same resident worker on both servers | FrankenPHP 1132.5, phrust 1120.9. **A tie**, 1% apart, lead changing hands. | [2026-08-22](#2026-08-22--the-same-resident-application-on-both-servers) |
+
+**Read those two rows together.** Unmodified Magento gains no throughput from
+phrust — it gains one binary instead of three services. The order of magnitude
+belongs to the *resident-worker architecture*, which is application work; what
+phrust contributes is running it unpatched. Stock Magento cannot be a resident
+worker on any server, phrust included — see
+[worker mode](worker-mode.md#what-it-asks-of-your-application).
+
+### Symfony and Laravel
+
+| workload | result | measured |
+|---|---|---|
+| Worker mode against phrust's own `request-cycle` — same binary, only the isolation model differs | Symfony **2.7×**, Laravel **2.8×** | [per framework](#worker-mode-against-request-cycle-per-framework) |
+| phrust worker against FrankenPHP worker, same worker script | FrankenPHP **1.2–1.4× ahead** (Symfony 50,400 against 35,400; Laravel 24,400 against 20,000) | [four-way](#phrust-against-frankenphp) |
+| `pool.direct` against the master relay, Symfony | **1.8×** (19,900 → 36,200); FrankenPHP 49,500, so 1.37× ahead of direct | [direct mode](#direct-mode-children-accept-their-own-connections) |
+
+The deficit against FrankenPHP is a roughly fixed per-request cost. It decides
+the benchmark when the server is the bottleneck, and disappears when the
+application is — which is why the same comparison on a real Magento page is a
+tie.
+
+### Memory
+
+| | |
+|---|---|
+| Copy-on-write sharing, zygote and eight children, fixture heap | **86.8%** — against a 40% kill criterion | [sharing](#2026-08-19--copy-on-write-sharing) |
+| The same on real Magento, against php-fpm | fpm shares **64.2%** by itself; Σ PSS is a tie (89 MB fpm, 80 MB phrust) | [sharing](#2026-08-19--copy-on-write-sharing) |
+| `pool.preboot`, Σ PSS across 8 workers | 151 MB → **130 MB** | [preboot](worker-mode.md#pre-booting-the-zygote) |
+
+Quote the 86.8% with the 64.2% beside it or not at all: the fixture reaches its
+figure because its heap is pure PHP objects, where Magento's sharing is mostly
+its opcache segment, which php-fpm maps too.
+
 ## 2026-08-19 — walking skeleton
 
 **Fixture:** `fixtures/warm/` — a bootstrap that costs 300ms (`usleep`), and a
