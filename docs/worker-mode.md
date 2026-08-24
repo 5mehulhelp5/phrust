@@ -400,6 +400,37 @@ proxy in front of it.
 These bounds are pinned by tests in `crates/phrust-zygote/src/direct.rs`,
 including two that drip-feed a request and assert the child is released early.
 
+### Where this request ends, and the next begins
+
+The other half of a hand-written parser's job. phrust and whatever proxy sits
+in front of it must agree, byte for byte, on where a request ends. Where they
+can disagree, the attack is **request smuggling**: the front end sees one
+request, the back end sees two, and the second one was written by the client —
+past whatever the front end was enforcing.
+
+Ambiguous framing is therefore refused rather than resolved by guessing. A
+request is answered `400` (or `411` for an encoding) when it carries:
+
+| | why it is not a preference |
+|---|---|
+| two `Content-Length` headers with different values | whichever one phrust believes, a front end believing the other leaves the rest of the body on the socket as the next request |
+| a `Content-Length` that is not purely digits | Rust's own `parse` accepts `+5`; almost nothing else does, so the two ends would frame differently |
+| any `Transfer-Encoding` | phrust decodes none of it, and accepting `identity` while refusing `chunked` only moves the guess |
+| whitespace before a header's colon | `Content-Length : 5` is a body length to a parser that trims, and not one to a parser that does not |
+| a folded header line (a value continued on a line starting with whitespace) | honouring the fold and ignoring it produce different values for the same bytes |
+| a header line with no colon | it was previously skipped, which is safe for what phrust passes on and not safe for framing |
+
+Repeating the same `Content-Length` value is allowed — RFC 7230 §3.3.3 permits
+it and there is nothing ambiguous about it — and ordinary whitespace around a
+header value is trimmed, because refusing conformant requests is its own bug.
+Both are pinned by tests, alongside one that puts a whole request inside
+another's body and asserts the smuggled one is never served.
+
+The parser is also driven by generated input — arbitrary bytes and mutated
+request shapes — asserting only that it always answers. That is not a
+correctness property; it is the one that matters for a child that is a single
+blocking thread, where a panic or a hang is a worker that is gone.
+
 ## Pre-booting the zygote
 
 ```toml

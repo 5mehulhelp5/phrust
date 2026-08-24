@@ -568,6 +568,7 @@ dependencies = [
  "phrust-php",
  "phrust-proto",
  "phrust-routing",
+ "proptest",
  "thiserror",
  "tracing",
 ]

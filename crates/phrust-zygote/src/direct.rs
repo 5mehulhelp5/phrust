@@ -351,34 +351,74 @@ pub(crate) fn read_request(
         if !header.ends_with('\n') {
             return ReadOutcome::Reject(431);
         }
+        // Deprecated line folding: a value continued on a line beginning with
+        // whitespace. Honouring it and ignoring it produce different values
+        // for the same bytes, so it is refused rather than resolved. Checked
+        // before trimming, which would hide the leading space.
+        if header.starts_with(' ') || header.starts_with('\t') {
+            return ReadOutcome::Reject(400);
+        }
         let header = header.trim_end();
         if header.is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':') {
-            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        // A line that is not `name: value` is refused rather than skipped.
+        // Skipping is safe for what phrust passes on — it never invents a
+        // header — but it is not safe for framing: a proxy that reads the line
+        // and a phrust that ignores it no longer agree about the request.
+        let Some((name, value)) = header.split_once(':') else {
+            return ReadOutcome::Reject(400);
+        };
+        // No whitespace between the field name and the colon. Trimming it
+        // would make `Content-Length : 5` a body length here and not one in
+        // front of us, which is exactly where a desync starts.
+        if name.is_empty() || name.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return ReadOutcome::Reject(400);
         }
-        // A header without a colon is skipped rather than guessed at, so nothing
-        // downstream sees a header phrust invented.
+        headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
     }
 
-    // Chunked bodies are not decoded. Accepting the request while leaving the
-    // chunk framing on the socket would let the next "request" be read out of
-    // this one's body — the request-smuggling shape. Refuse instead.
-    if headers
-        .iter()
-        .any(|(name, value)| name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked"))
-    {
+    // Transfer-Encoding changes how the body is framed, and phrust decodes
+    // none of it. Accepting the request while leaving that framing on the
+    // socket would let the next "request" be read out of this one's body — the
+    // request-smuggling shape. Refused whatever the encoding names, because
+    // accepting `identity` while refusing `chunked` only moves the guess.
+    if headers.iter().any(|(name, _)| name == "transfer-encoding") {
         return ReadOutcome::Reject(411);
     }
 
-    let length = match headers.iter().find(|(name, _)| name == "content-length") {
+    // Where the body ends has to be unambiguous. Two Content-Length headers
+    // disagreeing is the classic desync: whichever one phrust believes, a
+    // front end believing the other leaves the remainder on the socket to be
+    // read as the next request. Repeating the same value says one thing and is
+    // allowed (RFC 7230 §3.3.3); saying two things is refused.
+    let mut declared: Option<&str> = None;
+    for (name, value) in &headers {
+        if name != "content-length" {
+            continue;
+        }
+        match declared {
+            Some(first) if first == value => {}
+            Some(_) => return ReadOutcome::Reject(400),
+            None => declared = Some(value),
+        }
+    }
+    let length = match declared {
         None => 0,
-        Some((_, value)) => match value.parse::<usize>() {
-            Ok(n) if n <= limit::BODY => n,
-            Ok(_) => return ReadOutcome::Reject(413),
-            Err(_) => return ReadOutcome::Reject(400),
-        },
+        Some(value) => {
+            // Digits and nothing else. `str::parse::<usize>` accepts a leading
+            // `+`, so `Content-Length: +5` would have been a five-byte body
+            // here and a refusal almost anywhere else.
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return ReadOutcome::Reject(400);
+            }
+            match value.parse::<usize>() {
+                Ok(n) if n <= limit::BODY => n,
+                // Over the cap, or more digits than a usize holds. Either way
+                // it is refused before a byte is allocated.
+                _ => return ReadOutcome::Reject(413),
+            }
+        }
     };
     // The head is in. A body gets its own allowance, because a large upload
     // over a slow link is slow for an honest reason and the head budget would
@@ -579,6 +619,22 @@ mod tests {
             // but shut down writes so the parser sees EOF if it reads past.
             client.shutdown(std::net::Shutdown::Write).ok();
             std::thread::sleep(Duration::from_millis(50));
+        })
+        .0
+    }
+
+    /// Feeds `raw` and closes the write half immediately.
+    ///
+    /// For inputs whose answer cannot depend on data arriving later: the
+    /// parser either has enough, or sees EOF. Used by the property tests,
+    /// where waiting 50ms per case would dominate the run.
+    fn parse_without_waiting(raw: &[u8]) -> ReadOutcome {
+        let raw = raw.to_vec();
+        serve(generous(), move |mut client| {
+            // Both may fail if the parser refused and dropped the connection
+            // first, which is a valid outcome rather than a test failure.
+            let _ = client.write_all(&raw);
+            let _ = client.shutdown(std::net::Shutdown::Write);
         })
         .0
     }
@@ -798,6 +854,189 @@ mod tests {
                 "the body allowance was replaced by the head budget: {}",
                 label(&other)
             ),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Request framing. Everything below is about one property: phrust and
+    // whatever proxy sits in front of it must agree, byte for byte, on where
+    // this request ends and the next begins. Where they can disagree, the
+    // attack is request smuggling — the front end sees one request, the back
+    // end sees two, and the second one was written by the client. A parser
+    // that is lenient where a proxy is strict (or strict where a proxy is
+    // lenient) is how that disagreement happens, so ambiguous framing is
+    // refused here rather than resolved by guessing.
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn two_content_length_headers_are_refused() {
+        // The classic CL.CL desync. Taking the first (or the last, or the
+        // smallest) is a choice, and any choice a proxy makes differently
+        // leaves the remainder of the body on the socket to be read as the
+        // next request.
+        let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 100\r\n\r\nhello");
+        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+    }
+
+    #[test]
+    fn a_repeated_content_length_with_the_same_value_is_allowed() {
+        // RFC 7230 §3.3.3 permits this explicitly, and there is no ambiguity
+        // to exploit: every value says the same thing.
+        let request = request(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello");
+        assert_eq!(request.body, b"hello");
+    }
+
+    #[test]
+    fn a_content_length_that_is_not_plain_digits_is_refused() {
+        // `str::parse::<usize>` accepts a leading '+', so "+5" would have been
+        // a body of 5 here and a refusal almost anywhere else.
+        //
+        // Padding around the value is deliberately absent from this list: the
+        // RFC allows optional whitespace either side of a field value and
+        // everything trims it, so `Content-Length:  5 ` is unambiguously five.
+        // Pinned below by `optional_whitespace_around_a_value_is_trimmed`.
+        for value in ["+5", "-0", "0x5", "5.0", "5 5", "١٢", ""] {
+            let raw = format!("POST /f HTTP/1.1\r\nContent-Length: {value}\r\n\r\nhello");
+            let outcome = parse(raw.as_bytes());
+            assert!(
+                matches!(outcome, ReadOutcome::Reject(400)),
+                "Content-Length: {value:?} gave {}",
+                label(&outcome)
+            );
+        }
+    }
+
+    #[test]
+    fn optional_whitespace_around_a_value_is_trimmed() {
+        // The other side of the strictness above. Refusing this would reject
+        // ordinary, RFC-conformant requests, which is its own kind of bug.
+        let request = request(b"POST /f HTTP/1.1\r\nContent-Length:  5 \r\n\r\nhello");
+        assert_eq!(request.body, b"hello");
+    }
+
+    #[test]
+    fn whitespace_before_the_header_colon_is_refused() {
+        // "Content-Length : 5" is not a Content-Length header. RFC 7230 §3.2.4
+        // requires rejecting it, precisely because implementations that trim
+        // the name and implementations that do not will frame differently.
+        let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length : 5\r\n\r\nhello");
+        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+    }
+
+    #[test]
+    fn an_obs_fold_continuation_line_is_refused() {
+        // Deprecated line folding: a header value continued on a line starting
+        // with whitespace. Skipping the continuation reads this as 5; honouring
+        // it reads 50. Both are defensible, which is the problem.
+        let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\n 0\r\n\r\nhello");
+        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+    }
+
+    #[test]
+    fn a_header_line_without_a_colon_is_refused() {
+        // Was silently skipped. Skipping is safe for what phrust passes on —
+        // it never invents a header — but it is not safe for framing: a proxy
+        // that reads the line as a header and phrust that ignores it no longer
+        // agree about the request.
+        let outcome = parse(b"GET / HTTP/1.1\r\nHost: a\r\ngarbage\r\n\r\n");
+        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+    }
+
+    #[test]
+    fn any_transfer_encoding_is_refused_not_just_chunked() {
+        // Chunked was already refused. Anything else in this header still
+        // changes how the body is framed, and phrust decodes none of it, so
+        // there is nothing to gain by accepting one and everything to lose.
+        for value in ["chunked", "identity", "gzip", "chunked, gzip", "CHUNKED", "x"] {
+            let raw = format!("POST /f HTTP/1.1\r\nTransfer-Encoding: {value}\r\nContent-Length: 5\r\n\r\nhello");
+            let outcome = parse(raw.as_bytes());
+            assert!(
+                matches!(outcome, ReadOutcome::Reject(411)),
+                "Transfer-Encoding: {value:?} gave {}",
+                label(&outcome)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pipelined_request_is_not_read_out_of_the_previous_body() {
+        // The property all of the above protects, stated directly: after a
+        // request with a body, the next request read from the same connection
+        // must be the one the client actually sent next.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client
+                .write_all(
+                    b"POST /one HTTP/1.1\r\nContent-Length: 38\r\n\r\n\
+                      GET /smuggled HTTP/1.1\r\nHost: evil\r\n\r\n\
+                      GET /two HTTP/1.1\r\nHost: a\r\n\r\n",
+                )
+                .unwrap();
+            client.shutdown(std::net::Shutdown::Write).ok();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        let (server, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(TimedStream::new(server));
+        let first = read_request(&mut reader, &generous());
+        match first {
+            ReadOutcome::Request(request) => {
+                assert_eq!(request.path, "/one");
+                assert_eq!(
+                    request.body.len(),
+                    38,
+                    "the body must be exactly what Content-Length declared"
+                );
+            }
+            other => panic!("expected the first request, got {}", label(&other)),
+        }
+        let second = read_request(&mut reader, &generous());
+        sender.join().ok();
+        match second {
+            ReadOutcome::Request(request) => assert_eq!(
+                request.path, "/two",
+                "the smuggled request inside request one's body was served as a real request"
+            ),
+            other => panic!("expected the second request, got {}", label(&other)),
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+        /// The parser must answer, whatever it is handed.
+        ///
+        /// Not a correctness property — it says nothing about *which* answer is
+        /// right. It says the parser never panics and never fails to terminate,
+        /// which for a child that is one blocking thread is the difference
+        /// between a bad request and a worker that is gone.
+        #[test]
+        fn arbitrary_bytes_never_panic_the_parser(raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..2048)) {
+            let outcome = parse_without_waiting(&raw);
+            // Every variant is an acceptable answer; producing one at all is
+            // the property under test.
+            let _ = label(&outcome);
+        }
+
+        /// The same, over inputs shaped like HTTP, so the generator spends its
+        /// budget inside the parser rather than bouncing off the first byte.
+        #[test]
+        fn mutated_requests_never_panic_the_parser(
+            method in "[A-Z]{0,8}",
+            target in "[/a-z0-9?=&%.:_-]{0,64}",
+            headers in proptest::collection::vec("[A-Za-z0-9 :;,._-]{0,48}", 0..12),
+            body in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+        ) {
+            let mut raw = format!("{method} {target} HTTP/1.1\r\n").into_bytes();
+            for header in &headers {
+                raw.extend_from_slice(header.as_bytes());
+                raw.extend_from_slice(b"\r\n");
+            }
+            raw.extend_from_slice(b"\r\n");
+            raw.extend_from_slice(&body);
+            let outcome = parse_without_waiting(&raw);
+            let _ = label(&outcome);
         }
     }
 

@@ -705,3 +705,42 @@ yet found. All of it is confined to `requests_per_child != 1`.
   That change shipped as `pool.direct`; the paragraph now says so, scopes the
   figure to Symfony and Laravel, and notes that the same comparison on a real
   Magento page is a tie.
+
+### The direct-mode parser refuses ambiguous framing
+
+Hand-written HTTP parsers are where this class of server gets its CVEs, and
+phrust's had never been reviewed for the framing question or driven by
+generated input. Six ways a client could make phrust and a front-end proxy
+disagree about where a request ends — the request-smuggling shape — were
+found by reading it, and each one was a request phrust accepted:
+
+- **Two `Content-Length` headers with different values.** The first won; the
+  rest of the body stayed on the socket to be read as the next request. This is
+  the classic CL.CL desync and the most serious of the six. Repeating the *same*
+  value is still allowed, as RFC 7230 §3.3.3 permits.
+- **A `Content-Length` that is not purely digits.** `str::parse::<usize>`
+  accepts a leading `+`, so `Content-Length: +5` framed a five-byte body here
+  and was refused by almost anything else in the path.
+- **`Transfer-Encoding` other than chunked.** Chunked was already refused, for
+  the right reason; `identity` and everything else was accepted, which only
+  moved the guess. phrust decodes none of it, so all of it is refused.
+- **Whitespace before a header's colon.** `Content-Length : 5` was trimmed into
+  a body length here and is not one to a parser that does not trim.
+- **Folded header lines.** The continuation was skipped, so the same bytes meant
+  `5` to phrust and `50` to anything honouring the fold.
+- **Header lines with no colon** were skipped rather than refused. Skipping is
+  safe for what phrust passes on — it never invents a header — and not safe for
+  framing.
+
+Ordinary whitespace around a header value is still trimmed, because refusing
+conformant requests is its own bug, and that is now pinned by a test too.
+
+Also added: a test that puts a complete request inside another request's body
+and asserts the smuggled one is never served, and two property tests that drive
+the parser with arbitrary bytes and mutated request shapes. Those assert only
+that it always answers — not a correctness property, but the one that matters
+for a child that is a single blocking thread, where a panic or a hang is a
+worker that is gone.
+
+Only direct mode is affected: with the master in the request path, hyper parses.
+Documented in [worker mode](docs/worker-mode.md#where-this-request-ends-and-the-next-begins).

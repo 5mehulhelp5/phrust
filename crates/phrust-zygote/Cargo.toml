@@ -11,3 +11,8 @@ phrust-routing = { path = "../phrust-routing" }
 libc = "0.2"
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# The direct-mode request parser is hand-written and faces the network, so it
+# is tested against generated input as well as chosen input.
+proptest = "1"
