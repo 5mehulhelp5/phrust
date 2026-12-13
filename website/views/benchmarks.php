@@ -1,7 +1,7 @@
 <div class="wrap bench-page">
   <div class="eyebrow">Performance report <i></i> <?= h($report['date']) ?></div>
   <h1>Worker benchmarks</h1>
-  <p class="lead">Phrust served more requests per second and used less memory and fewer CPU cycles per request on both lightweight routes. Each result is the median of five 10-second runs after warmup.</p>
+  <p class="lead">Phrust’s in-process workers served 4.1% more requests per second on Symfony and 3.1% more on Laravel than FrankenPHP workers. Each result is the median of five 10-second runs after warmup. The Laravel throughput ranges overlapped.</p>
   <div class="lab-grid">
     <section class="chart-card">
       <div class="section-top">
@@ -65,7 +65,7 @@
       <p>Phrust 1.0.0-rc1 used in-process PHP threads. FrankenPHP 1.12.7 ran in worker mode. We alternated the server order on an <?= h($report['processor']) ?>, with CPUs <?= h($report['server_cpus']) ?> for servers and <?= h($report['client_cpus']) ?> for the load generator.</p>
       <p>Linux perf counted hardware cycles across the server’s threads. We divided the cycles and process CPU time by successful responses in each run. Both exclude the load generator. Memory is proportional set size (PSS), which divides shared pages among processes. We sampled it immediately after each run, so peaks may be higher.</p>
       <p>We checked HTTP status, client errors and response sizes during each run. We verified normalized response bodies and worker boot IDs before and after the benchmark. The latency figures are medians of the per-run percentiles.</p>
-      <?= plainLink($report['source'],'Read the lab notes','up') ?>
+      <?= plainLink(REPO.'/blob/HEAD/docs/benchmark-method.md','Reproduce the measurements','up') ?>
     </section>
     <section>
       <h2>What this measures</h2>
@@ -76,9 +76,9 @@
     </section>
   </div>
   <section class="update-note">
-    <div class="eyebrow">Separate experiment · PHP 8.5.13 ZTS</div>
-    <h2>What changed with hardening?</h2>
-    <p>Phrust-only tests compared two builds with four workers and 64 connections. The median of three five-second runs rose from 3,826 to 7,147 req/s for LMDB session writes. The ordinary Symfony and Laravel routes were 0.36% and 1.64% slower respectively. These runs used a different PHP build from the comparison above.</p>
-    <?= plainLink(REPO.'/blob/HEAD/docs/benchmarks.md#2026-12-13-production-hardening','See all hardening results','up') ?>
+    <div class="eyebrow">Worker isolation</div>
+    <h2>What happens if a worker crashes?</h2>
+    <p>Both servers in this test run PHP threads in one process. A native crash can stop the whole server. Phrust also offers separate worker processes for independent recovery. The earlier process-worker tests used a different request path.</p>
+    <?= plainLink(REPO.'/blob/HEAD/docs/benchmark-history.md','Browse earlier experiments and corrections','up') ?>
   </section>
 </div>

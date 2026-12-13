@@ -113,11 +113,10 @@ php-fpm's figure is simply the arithmetic: four workers divided by a 250 ms
 bootstrap is about 16 requests a second. It cannot do better, because it rebuilds
 the application every time.
 
-**That ratio is not what you will see.** The fixture's bootstrap is deliberately
-brutal. Magento's, in a warm server with opcache, is about 9 ms — which makes the
-realistic figure **~10×**, measured separately in
-[benchmarks](benchmarks.md). The point of the fixture is that the win scales
-with bootstrap cost, and that the mechanism does what it claims.
+The fixture deliberately makes bootstrap expensive. The gain depends on how
+much work your application can reuse. An [early Magento experiment](benchmark-history.md#2026-08-19--what-worker-mode-would-be-worth-on-magento)
+estimated an upper bound by timing a second launch. It did not measure
+production throughput.
 
 ## Symfony
 
@@ -396,7 +395,8 @@ direct = true
 
 Every child binds the listening address itself with `SO_REUSEPORT`, and the
 master drops out of the request path — it stays running only to keep children
-alive. Worth about 1.85× on Symfony; see [benchmarks](benchmarks.md).
+alive. In the [direct-mode experiment](benchmark-history.md#direct-mode-children-accept-their-own-connections),
+Symfony throughput reached 1.8× the rate of the process pool with master dispatch.
 
 It applies to worker mode only, because only there does the application do its
 own routing. Under the other models the master has to decide which script runs,

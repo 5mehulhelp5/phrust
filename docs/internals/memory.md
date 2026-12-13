@@ -58,7 +58,7 @@ The fixture reaches 86.8% because its heap is pure PHP objects with no opcache
 contribution — precisely the part php-fpm cannot share, and precisely the part a
 real application has least of. Quote 86.8% only with 64.2% beside it; on its own
 it implies an advantage the Magento measurement does not support. See
-[benchmarks](../benchmarks.md).
+[the original sharing measurements](../benchmark-history.md#2026-08-19--copy-on-write-sharing).
 
 ### Against the kill criterion
 

@@ -129,7 +129,13 @@ done
 
 ## Before making a performance claim
 
-Run the comparison, and run it against FrankenPHP:
+For the [current RC1 results](benchmarks.md), follow the
+[in-process benchmark method](benchmark-method.md). It uses the same PHP
+patch version on both servers and measures server memory and CPU as well
+as throughput.
+
+To repeat the [earlier process-worker comparison](benchmark-history.md#phrust-against-frankenphp),
+run the following commands in the development container.
 
 ```bash
 bench/fetch-tools.sh          # once: frankenphp and oha, ~190MB, not committed
@@ -138,20 +144,12 @@ bench/four-way.sh /work/apps/symfony /whoami
 bench/four-way.sh /work/apps/laravel /up
 ```
 
-It measures phrust worker, phrust request-cycle, FrankenPHP worker and
-FrankenPHP classic together, on the same application and the same worker script,
-warming each until its throughput settles. The current numbers and what they mean
-are in [benchmarks](benchmarks.md).
+The four-way script measures Phrust process workers, Phrust request-cycle,
+FrankenPHP worker and FrankenPHP classic on the same application. Both
+worker configurations use the same script. Keep the results of this
+experiment separate from the in-process comparison.
 
-The four-way script measures the process-isolated server. To compare the
-[in-process pool](worker-mode.md#in-process-workers), use the ZTS release
-binary with `--mode worker --in-process --children 4`. Check the actual
-PHP version in each worker and use the same PHP release, fixture, OPcache
-settings and concurrency on both servers. Record loaded extensions and
-SAPI differences. See the [matched worker results](benchmarks.md#in-process-workers-on-php-859)
-for the run lengths, routes and CPU affinity.
-
-Two things the script checks that a throughput number alone would not:
+### Checks for the four-way comparison
 
 - **Both worker modes must actually be workers.** Distinct boot ids across twelve
   requests must not exceed the worker count. If a server is rebuilding the

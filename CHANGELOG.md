@@ -400,7 +400,7 @@ yet found. All of it is confined to `requests_per_child != 1`.
 - This retires the phrust worker spike shipped yesterday. Registering every
   instance with Magento's own `Resetter` is what holds; snapshotting
   `_sharedInstances` is not.
-- Recorded with its limits in [benchmarks](docs/benchmarks.md): the harness does
+- Recorded with its limits in [benchmark history](docs/benchmark-history.md#2026-08-22--a-resident-magento-worker-and-what-it-is-worth): the harness does
   not pin one ini across servers, it is one warm URL, the spread is wide, and
   `unreset: 0` has been sampled rather than soaked.
 - `bench/mcube.sh` runs it against any store via `MCUBE_ROOT`.
@@ -465,7 +465,7 @@ yet found. All of it is confined to `requests_per_child != 1`.
 - Also fixed a test that lied about its own name: `every_field_can_be_set`
   covered neither `pool.direct` nor `pool.preboot`.
 - Documented in [worker mode](docs/worker-mode.md#pre-booting-the-zygote) and
-  [benchmarks](docs/benchmarks.md).
+  [benchmark history](docs/benchmark-history.md#2026-08-22--what-pre-booting-the-zygote-is-worth).
 
 ### File-descriptor hygiene covers a pre-booted worker script
 

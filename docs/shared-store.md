@@ -256,7 +256,7 @@ request that never starts a session.
 FRANKENPHP=bench/bin/frankenphp python3 tests/session_parity.py target/zts/release/phrust
 ```
 
-The [benchmark](benchmarks.md#2026-12-13-worker-session-cleanup-and-shared-storage) separates requests that never use the store
+The [storage benchmark](benchmark-history.md#2026-12-13-worker-session-cleanup-and-shared-storage) separates requests that never use the store
 from PHP session updates and cache hits. Run `bench/store_bench.py` from the
 repository root with a ZTS binary and `oha` installed. Adapt CPU sets to
 your host.

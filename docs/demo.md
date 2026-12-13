@@ -133,4 +133,5 @@ Being honest about the gaps, because they are the next tasks:
 - No static file serving, no config file, no crash-recovery testing yet.
 - The fixture is a toy. Real Magento will find problems this does not.
 
-Measured timings, with their caveats, are in [benchmarks](benchmarks.md).
+See the [original demo timings](benchmark-history.md#2026-08-19--walking-skeleton)
+and the [current worker comparison](benchmarks.md).

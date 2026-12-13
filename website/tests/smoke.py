@@ -65,6 +65,12 @@ def check_pages():
     assert 'https://github.com/jakwinkler/phrust' in pages['/'].links
     assert {'#resources', '/docs/configuration'} <= set(pages['/'].links)
     assert '/compare' in pages['/benchmarks'].links
+    docs = 'https://github.com/jakwinkler/phrust/blob/HEAD/docs/'
+    markdown = get('/benchmarks.md', 'text/markdown').decode()
+    for guide in ('benchmark-method.md', 'benchmark-history.md'):
+        assert docs + guide in pages['/benchmarks'].links
+        assert docs + guide in markdown
+    assert any(link.startswith(docs + 'benchmark-history.md#') for link in pages['/about'].links)
     assert '/assets/jakub-winkler.jpg' in pages['/about'].assets
     assert 'https://github.com/jakwinkler' in pages['/about'].links
     for query, route in [('Jakub', '/about'), ('session%20isolation', '/compare')]:

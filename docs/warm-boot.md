@@ -67,14 +67,11 @@ only pays where the bootstrap does substantial work that opcache cannot cache �
 - merging configuration from many modules
 - instantiating hundreds of objects before the first line of request handling
 
-That is Magento's shape, not Symfony Demo's. Magento is the case this project
-was started for, and it is the one that has to be measured before any claim
-about warm boot is worth making.
-
-**Magento has now been measured**, and warm boot is worth about 12% there under
-load — real, but far from the order-of-magnitude the fixture suggested. phrust
-as a whole remains about 1.8× slower than nginx + php-fpm on Magento; see
-[benchmarks](benchmarks.md).
+An [early Magento experiment](benchmark-history.md#2026-08-19--what-fork-per-request-actually-costs)
+estimated a 12% benefit from warm boot, which the cost of forking outweighed.
+A [later test with a shared php.ini](benchmark-history.md#2026-08-21--magento-against-the-stack-people-actually-run)
+measured a different mode. Phrust request-cycle and nginx with PHP-FPM
+served 136.5 and 136.8 requests per second respectively.
 
 ## The adapter
 

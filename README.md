@@ -37,12 +37,12 @@ Worker mode also supports [in-process PHP threads](docs/worker-mode.md#in-proces
 Build with ZTS PHP and add `--in-process` to run the HTTP server and PHP
 workers in one process. The default keeps separate worker processes.
 
-Performance depends on the application and isolation model. On two
-lightweight Symfony and Laravel routes, in-process phrust and FrankenPHP
-workers were within a few percent of each other. FrankenPHP led the earlier
-process-isolated worker comparison. On an unmodified Magento storefront,
-phrust in request-cycle mode matched nginx + php-fpm. See the
-[benchmarks](docs/benchmarks.md) for the configurations and limitations.
+In [the RC1 comparison](docs/benchmarks.md), Phrust's in-process workers
+served 4.1% more requests per second on Symfony `/whoami` and 3.1% more on
+Laravel `/up` than FrankenPHP workers. The PHP extension sets differed.
+These results apply to the two tested routes and the shared-process model.
+For independent crash recovery, benchmark the default process workers on
+your own application.
 
 See [the design](docs/superpowers/specs/2026-08-21-phrust-v2.md).
 
@@ -64,7 +64,8 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 
 - [Development](docs/development.md) — how to build and test
 - [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
-- [Benchmarks](docs/benchmarks.md) — measured, caveats included
+- [Benchmarks](docs/benchmarks.md) — throughput, memory, CPU and worker isolation
+- [Benchmark history](docs/benchmark-history.md) — earlier experiments and corrections
 - [Shared cache and sessions](docs/shared-store.md) — memory, LMDB and framework adapters
 - [Testing real applications](docs/testing-real-applications.md) — Symfony, session isolation, security
 - [Deployment](docs/deployment.md) — what to put in front, how to stop it, what to watch

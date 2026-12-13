@@ -13,6 +13,8 @@
 - [Warm boot: what it is worth](warm-boot.md)
 - [Deploying phrust](deployment.md)
 - [Benchmarks](benchmarks.md)
+  - [Reproduce the worker comparison](benchmark-method.md)
+  - [Benchmark history](benchmark-history.md)
 - [Troubleshooting](troubleshooting.md)
 
 # Working on phrust

@@ -23,7 +23,7 @@ return [
     ],
     'links' => [
         '/compare'=>'Phrust vs FrankenPHP',
-        REPO.'/blob/HEAD/docs/benchmarks.md#2026-08-21--magento-against-the-stack-people-actually-run'=>'Read the Magento lab notes',
+        REPO.'/blob/HEAD/docs/benchmark-history.md#2026-08-21--magento-against-the-stack-people-actually-run'=>'Read the Magento lab notes',
         'https://magebox.dev/about.html'=>'MageBox',
         'https://www.amazon.com/dp/B0G4JLN9QL'=>'Open Source eCommerce: Uncensored',
         REPO.'/issues'=>'Report a Phrust issue',

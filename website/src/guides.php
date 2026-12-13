@@ -72,8 +72,10 @@ function benchmarkMarkdown(array $report): string
             $text .= "| {$route['framework']} | {$route['path']} | $server | ".round($m['rps'])." | {$m['pss_mib']} | ".round($m['cycles_per_request'])." | {$m['cpu_us']} | {$m['p50_ms']} | {$m['p95_ms']} | {$m['p99_ms']} |\n";
         }
     }
+    $text .= "\nThe Laravel throughput ranges overlapped. Both servers used PHP threads in one process. A native crash can stop the whole server. Phrust also offers separate worker processes for independent recovery.\n";
     return $text."\n[All rounds](".ORIGIN."/benchmarks.json) · [CSV](".ORIGIN."/benchmarks.csv)"
-        . " · [Lab notes](".$report['source'].")\n";
+        ." · [Results and isolation](".$report['source'].") · [Method](".REPO."/blob/HEAD/docs/benchmark-method.md)"
+        ." · [History](".REPO."/blob/HEAD/docs/benchmark-history.md)\n";
 }
 
 function agentIndex(array $guides, bool $full): string
