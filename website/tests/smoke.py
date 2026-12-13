@@ -63,6 +63,7 @@ def check_pages():
     assert {'/', '/docs', '/benchmarks', '/testing', '/agents', '/about', '/compare'} <= pages.keys()
     assert {'/about', '/compare'} <= set(pages['/'].links)
     assert 'https://github.com/jakwinkler/phrust' in pages['/'].links
+    assert {'#resources', '/docs/configuration'} <= set(pages['/'].links)
     assert '/compare' in pages['/benchmarks'].links
     assert '/assets/jakub-winkler.jpg' in pages['/about'].assets
     assert 'https://github.com/jakwinkler' in pages['/about'].links
@@ -125,7 +126,17 @@ def check_data():
     assert '| Decision | Phrust | FrankenPHP |' in comparison
     assert '1 → 1 → 2' in comparison and 'session_start()' in comparison
     html = get('/compare').decode()
+    home = get('/').decode()
+    tables = dict(re.findall(r'<table data-usage="(\w+)">(.*?)</table>', home, re.S))
+    units = {'pss_mib': 1, 'cycles_per_request': 0, 'cpu_us': 1}
+    assert tables.keys() == units.keys()
     for app, route in report['routes'].items():
+        for metric, digits in units.items():
+            baseline = route['servers']['FrankenPHP']['median'][metric]
+            phrust = route['servers']['Phrust']['median'][metric]
+            for value in (baseline, phrust):
+                assert f'<td>{value:,.{digits}f}</td>' in tables[metric]
+            assert f'<td>{100 * (1 - phrust / baseline):.1f}%</td>' in tables[metric]
         for name, result in route['servers'].items():
             matches = [r for r in rows if r['framework'] == route['framework'] and r['server'] == name]
             assert len(matches) == len(result['runs']) == report['samples']

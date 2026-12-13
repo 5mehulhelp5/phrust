@@ -12,9 +12,6 @@
       <div class="series">
         <div class="series-header"><strong><?= $name ?></strong><span><?= number_format($value, METRICS[$unit][2]) ?> <small><?= METRICS[$unit][1] ?></small></span></div>
         <div class="track"><div class="bar" style="width:<?= $width ?>%"></div></div>
-        <?php if ($path === '/'): ?>
-          <div class="resource-figures"><?= number_format($run['median']['pss_mib'], 1) ?> MiB PSS · <?= number_format($run['median']['cycles_per_request']) ?> cycles/req</div>
-        <?php endif ?>
       </div>
     <?php endforeach ?>
   </div>

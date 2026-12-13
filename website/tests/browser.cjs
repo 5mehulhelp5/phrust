@@ -29,7 +29,19 @@ const { chromium } = require('playwright'),
         await click('[data-setup="docker"]');
         await click('[data-framework="laravel"]');
         assert((await text('.chart')).includes(median('laravel', 'rps')));
-        assert((await text('.chart')).includes(median('laravel', 'cycles_per_request')));
+        await click('.bench-preview a[href="#resources"]');
+        assert.equal(await page.locator('#resources table:visible').count(), 3);
+        for (const [field, digits] of [['pss_mib', 1], ['cycles_per_request', 0], ['cpu_us', 1]]) {
+            const table = page.locator('[data-usage="' + field + '"]');
+            assert.deepEqual(await table.locator('thead th').allTextContents(), ['Server', 'Symfony', 'Laravel']);
+            for (const [column, app] of ['symfony', 'laravel'].entries()) {
+                const servers = routes[app].servers;
+                const baseline = servers.FrankenPHP.median[field];
+                const saved = 100 * (1 - servers.Phrust.median[field] / baseline);
+                assert.equal(await table.locator('tbody tr:first-child td').nth(column).innerText(), median(app, field, digits));
+                assert.equal(await table.locator('tfoot td').nth(column).innerText(), saved.toFixed(1) + '%');
+            }
+        }
         assert.match(await text('.quickstart'), /docker run/);
         await click('.bench-preview .inline-link');
         assert.match(page.url(), /benchmarks\?framework=laravel/);
@@ -100,6 +112,7 @@ const { chromium } = require('playwright'),
         });
         nojs.setDefaultTimeout(3000);
         await nojs.goto(base);
+        assert.equal(await nojs.locator('#resources table:visible').count(), 3);
         await nojs.click('[data-framework="laravel"]');
         await nojs.click('[data-setup="docker"]');
         assert((await nojs.locator('.chart').innerText()).includes(median('laravel', 'rps')));

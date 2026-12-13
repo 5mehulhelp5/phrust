@@ -20,9 +20,12 @@
       <h2>Benchmarks</h2>
       <?php require ROOT.'/views/frameworks.php' ?>
     </div>
-    <div class="bench-meta">PHP 8.5.9 ZTS <i></i> 4 workers <i></i> 64 connections</div>
+    <div class="bench-meta">PHP <?= h($report['php']) ?> <i></i> <?= $report['workers'] ?> workers <i></i> <?= $report['connections'] ?> connections</div>
     <?php require ROOT.'/views/chart.php' ?>
-    <?= plainLink('/benchmarks?framework='.$framework, 'Explore benchmarks', 'arrow') ?>
+    <div class="home-links">
+      <?= plainLink('/benchmarks?framework='.$framework, 'Explore benchmarks') ?>
+      <?= plainLink('#resources', 'Memory & CPU', 'down') ?>
+    </div>
   </div>
   <div class="quickstart">
     <div class="section-top">
@@ -47,9 +50,13 @@
         <?= snippet('Shell', DOCKER_BUILD."\n".DOCKER_RUN) ?>
       </div>
     </div>
-    <?= plainLink('/docs', 'Installation guide') ?>
+    <div class="home-links">
+      <?= plainLink('/docs', 'Installation guide') ?>
+      <?= plainLink('/docs/configuration', 'Configure phrust.toml') ?>
+    </div>
   </div>
 </section>
+<?php require ROOT.'/views/usage.php' ?>
 <section class="modes">
   <div class="wrap">
     <div class="eyebrow">Execution modes</div>
