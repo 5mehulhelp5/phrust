@@ -470,6 +470,10 @@ int phrust_request_shutdown(void)
 static void phrust_sapi_activate(void)
 {
     PG(last_error_type) = 0;
+    /* A HEAD response can set PHP_OUTPUT_DISABLED when PHP suppresses its
+     * body. sapi_activate() resets the method but keeps the output flags.
+     * Restore the per-request flags without rebuilding the warm output stack. */
+    php_output_set_status(PG(implicit_flush) ? PHP_OUTPUT_IMPLICITFLUSH : 0);
     /* ext/filter owns copies of the input arrays for filter_input().
      * Its input_filter_init overwrites them on every sapi_activate().
      * Only warm requests skip the module shutdown which releases them. */

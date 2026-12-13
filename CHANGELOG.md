@@ -2,6 +2,10 @@
 
 ## 1.0.0-rc1
 
+### Fixed
+- A PHP worker can write a response again after serving a HEAD request.
+  Update earlier RC1 installations using the [installation guide](https://phrust.dev/docs#install).
+
 ### Added
 - Process-isolated workers and experimental in-process workers for ZTS PHP.
 - Session cleanup, optional shared memory and LMDB stores, and PHP adapters.

@@ -39,7 +39,9 @@ def public_metadata(info):
 
 release = out / version
 release.mkdir(exist_ok=True)
-name = f'phrust-{version}-linux-x86_64.tar.gz'
+# A corrected build of the same RC must have its own immutable download URL.
+build = hashlib.sha256((out / 'phrust').read_bytes()).hexdigest()[:12]
+name = f'phrust-{version}-linux-x86_64-{build}.tar.gz'
 archive = release / name
 with tarfile.open(archive, 'x:gz') as bundle:
     for source in [out / 'phrust', Path('LICENSE'), notices]:

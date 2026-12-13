@@ -63,7 +63,8 @@ case "$response" in "$version PHP 8.5."*" ZTS 1") ;; *) exit 1 ;; esac
 stop
 for option in '' '--in-process'; do
     start --mode worker --worker worker.php --children 1 $option
-    for i in 1 2 3; do
+    curl -fsSI http://127.0.0.1:8080/ -o /dev/null
+    for i in 2 3 4; do
         test "$(curl -fsS http://127.0.0.1:8080/)" = "worker $i"
     done
     stop

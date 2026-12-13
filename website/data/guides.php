@@ -13,6 +13,8 @@ return [
                 ['Shell', 'export PATH="$HOME/.local/bin:$PATH"'."\n".'phrust --version'],
                 'To inspect the script before running it or choose a destination, download it first. Set `PHRUST_REPLACE=1` only when intentionally replacing an existing binary. Remove the installed executable to uninstall.',
                 ['Shell', 'curl -fsSL https://phrust.dev/install.sh -o install.sh'."\n".'less install.sh'."\n".'BIN_DIR="$HOME/.local/bin" sh install.sh'],
+                'The current RC1 build fixes empty responses after a HEAD request in worker mode. To update an earlier RC1 install in the default directory, use the same user who installed it, then restart running workers.',
+                ['Shell', 'curl -fsSL https://phrust.dev/install.sh | PHRUST_REPLACE=1 sh'],
                 'The release includes OPcache, mbstring, OpenSSL, SQLite and MySQL support. Check your application’s required extensions. The binary uses its own PHP build and does not inherit your CLI extensions.',
             ],
             'hello' => [

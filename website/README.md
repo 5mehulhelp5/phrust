@@ -64,7 +64,7 @@ root, run `website/deploy/build-release.sh` with Docker, the pinned Rust
 toolchain and Python 3.11+. The builder verifies the PHP source digest and
 links PHP into Phrust. The package includes licenses and third-party notices.
 Publish the version directory from `target/website-release/` under
-`/srv/phrust.dev/downloads/` before updating the version and pinned digest in
+`/srv/phrust.dev/downloads/` before updating the version, binary hash suffix and pinned archive digest in
 `public/install.sh`. Keep published archives immutable. Check the CLI and
 extension versions in a clean Linux environment with no PHP installed.
 

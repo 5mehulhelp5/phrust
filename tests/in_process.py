@@ -59,10 +59,10 @@ def ports():
         return a.getsockname()[1], b.getsockname()[1]
 
 
-def fetch(port, path, body=None, headers=None):
+def fetch(port, path, body=None, headers=None, *, method=None):
     connection = http.client.HTTPConnection(HOST, port, timeout=6)
     try:
-        connection.request("POST" if body is not None else "GET", path, body, headers or {})
+        connection.request(method or ("POST" if body is not None else "GET"), path, body, headers or {})
         response = connection.getresponse()
         return response.status, response.read(), response.getheader("X-Worker")
     finally:
@@ -348,6 +348,14 @@ def deadline_after_disconnect():
         time.sleep(.55)
 
 
+def head_then_get():
+    with server(1) as (_, port, _, _):
+        status, body, boot = fetch(port, "/", method="HEAD")
+        assert status == 200 and not body and boot
+        status, body, next_boot = fetch(port, "/")
+        assert status == 200 and next_boot == boot and json.loads(body)[3] == 2, body
+
+
 def stalled_worker():
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory) / "index.php"
@@ -411,7 +419,7 @@ def deadline_and_drain():
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O so assertions are active")
-    for test in (startup_failure, parallel, recycling, queued_recycling,
+    for test in (head_then_get, startup_failure, parallel, recycling, queued_recycling,
                  persistent_resources, request_stream_lifetime, live_worker_memory,
                  frequent_recycling, memory_recycling, deadline_and_drain,
                  deadline_after_disconnect, stalled_worker):

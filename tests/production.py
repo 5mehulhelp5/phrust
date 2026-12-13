@@ -14,10 +14,10 @@ HOST = "127.0.0.1"
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/phrust").resolve()
 
 
-def get(port, path, timeout=4):
+def get(port, path, timeout=4, *, method="GET"):
     conn = http.client.HTTPConnection(HOST, port, timeout=timeout)
     try:
-        conn.request("GET", path)
+        conn.request(method, path)
         response = conn.getresponse()
         return response.status, response.read().decode().strip()
     finally:
@@ -71,6 +71,16 @@ def server(handler, worker=False, options=(), ready=True):
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait()
+
+
+def head_then_get():
+    # One worker must be able to write again after PHP suppresses a HEAD body.
+    for options in ([], ["--direct", "true"]):
+        with server('global $count; echo ++$count;', True, options) as (port, _, _, _):
+            assert get(port, "/") == (200, "1")
+            for count in (3, 5):
+                assert get(port, "/", method="HEAD") == (200, "")
+                assert get(port, "/") == (200, str(count))
 
 
 def readiness():
@@ -419,7 +429,7 @@ def configuration():
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O so assertions are active")
-    for check in (readiness, route_readiness, failures, finalization_errors, disconnect, download, heap, directory_settings,
+    for check in (head_then_get, readiness, route_readiness, failures, finalization_errors, disconnect, download, heap, directory_settings,
                   direct, recycle, deadline, output_cap, body_budget, drain_upload,
                   queue_deadline, process_store, configuration):
         print(check.__name__, flush=True)
