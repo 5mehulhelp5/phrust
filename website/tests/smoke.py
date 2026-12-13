@@ -15,11 +15,13 @@ from xml.etree import ElementTree
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8197').rstrip('/')
 ORIGIN = 'https://phrust.dev'
+USER_AGENT = 'Phrust-Site-Checks (+https://github.com/jakwinkler/phrust)'
 
 
 def get(path, mime='text/html', status=200, accept="*/*"):
     try:
-        response = urlopen(Request(BASE + path, headers={'Accept': accept}), timeout=6)
+        headers = {'Accept': accept, 'User-Agent': USER_AGENT}
+        response = urlopen(Request(BASE + path, headers=headers), timeout=6)
     except HTTPError as error:
         response = error
     with response:
@@ -60,6 +62,7 @@ def check_pages():
     pages = {url: Page(url) for url in [*urls, '/search']}
     assert {'/', '/docs', '/benchmarks', '/testing', '/agents', '/about', '/compare'} <= pages.keys()
     assert {'/about', '/compare'} <= set(pages['/'].links)
+    assert 'https://github.com/jakwinkler/phrust' in pages['/'].links
     assert '/compare' in pages['/benchmarks'].links
     assert '/assets/jakub-winkler.jpg' in pages['/about'].assets
     assert 'https://github.com/jakwinkler' in pages['/about'].links
@@ -69,6 +72,8 @@ def check_pages():
     index, full = get('/llms.txt', 'text/plain'), get('/llms-full.txt', 'text/plain')
     for endpoint in ['/llms.txt', '/benchmarks.json']:
         assert 'Read ' + ORIGIN + endpoint in pages['/agents'].body
+    for metric in ('pss_mib', 'cpu_us', 'cycles_per_request'):
+        assert metric in pages['/agents'].body
     for url in urls:
         assert f'rel="canonical" href="{ORIGIN}{url}"' in pages[url].body
         if url == '/':
@@ -106,8 +111,8 @@ def check_pages():
     assert examples[0]['pool']['mode'] == 'request-cycle'
     assert examples[0]['php']['directives']['memory_limit'] == '256M'
     assert any('store' in example for example in examples)
-    assert '1.0.0-rc1' in pages['/'].body
-    assert b"version='1.0.0-rc1'" in get('/install.sh', None)
+    version = re.search(r"version='([^']+)'", get('/install.sh', None).decode()).group(1)
+    assert f'<span>{version}</span>' in pages['/'].body
     assert any(hit['url'] == '/docs/storage' for hit in json.loads(get('/search.json?q=LMDB', 'application/json')))
     print(f'{len(pages)} pages, Markdown, site navigation, search and assets passed')
 

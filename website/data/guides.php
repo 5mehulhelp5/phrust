@@ -371,11 +371,13 @@ TEXT],
                 'Analyze the measurements',
                 ['Prompt','Read '.ORIGIN.<<<'TEXT'
 /benchmarks.json. Group runs by framework and server.
-Calculate median throughput and p95 latency from all five rounds.
+Calculate median throughput, p95 latency, PSS, CPU time and cycles per
+request from all five rounds. Check cycles divided by requests per run.
 Check the published medians, show the range, and explain which settings
 were shared and which differed. Keep the conclusions specific to each route.
 TEXT],
                 'Each entry in `routes` has a path and a `servers` object. A server contains `runs` and `median`. Throughput is in requests per second and latency fields use milliseconds.',
+                'For each run, `pss_mib` is the server’s proportional memory in MiB immediately after the run. The server used `cpu_us` microseconds of CPU time per response. Divide total hardware `cycles` by successful `requests` to check `cycles_per_request`. Compute the median of those ratios across rounds. Keep the two frameworks separate.',
             ],
         ],
         'links' => ['/llms.txt'=>'Guide index','/llms-full.txt'=>'Full text','/benchmarks.json'=>'Benchmark JSON','/benchmarks.csv'=>'Benchmark CSV'],
