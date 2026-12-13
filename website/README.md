@@ -120,6 +120,16 @@ curl -fsS -H 'Accept: text/markdown' http://127.0.0.1:8197/docs/workers
 
 ## Verification
 
+After publishing an installer, test the actual download, a second install,
+project initialization and all three supported request-cycle and worker
+configurations in clean, memory-limited containers. These commands exercise
+both root and regular users. Run them on a Linux x86-64 Docker host.
+
+```bash
+bash website/tests/install.sh
+BASE=ubuntu:22.04 bash website/tests/install.sh
+```
+
 Run the following from the repository root against a running preview.
 The smoke test needs Python 3.11+ and uses only the standard library. It
 checks local links, assets, exports, benchmark medians and mixed responses

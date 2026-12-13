@@ -32,6 +32,13 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Create target/ as the runner before Cargo runs as root in Docker.
+      - name: Extract the committed source release
+        run: |
+          bash tests/source_release.sh
+          mkdir -p target/source
+          tar -xzf target/releases/phrust-*.tar.gz -C target/source
+
       - name: Formatting and strict Clippy
         run: |
           docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci bash -ec '
@@ -59,12 +66,6 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci \
             cargo test --locked -p phrust --test memory -- --test-threads=1 \
               fork_per_request_zygote_memory_is_stable
-
-      - name: Extract the committed source release
-        run: |
-          bash tests/source_release.sh
-          mkdir -p target/source
-          tar -xzf target/releases/phrust-*.tar.gz -C target/source
 
       - name: Release HTTP and lifecycle regressions
         run: |
