@@ -19,16 +19,53 @@ A shell, when you want one:
 docker compose run --rm dev bash
 ```
 
-## Why `--test-threads=1` is mandatory
+## Build with thread-safe PHP
 
-PHP's engine state is **process-global**. `php_module_startup()` may be called
-exactly once per process, and the request state that `SG()` reaches into is a
-single global structure. Cargo's default test harness runs tests on multiple
-threads in one process, which would have several tests starting and ending PHP
-requests on top of each other.
+The standard dev image supplies non-thread-safe PHP (NTS). For
+[in-process workers](worker-mode.md#in-process-workers), build the extra
+image with PHP's Zend Thread Safety (ZTS) enabled.
 
-This is not a limitation we intend to remove. It reflects how PHP actually
-works, and it is the same reason the zygote must be single-threaded.
+```bash
+docker build -t phrust-dev -f docker/Dockerfile docker
+docker build -t phrust-dev-zts -f docker/Dockerfile.zts docker
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" phrust-dev-zts \
+  bash -ec 'cargo build --locked --release -p phrust && python3 tests/in_process.py'
+```
+
+The PHP configuration tests use live HTTP requests to verify file selection,
+INI precedence, literal values and overrides. Run the first command in the
+standard image and the second in the ZTS image after building each release.
+
+```bash
+python3 tests/php_ini.py target/release/phrust
+python3 tests/php_ini.py target/zts/release/phrust --in-process
+```
+
+Run `python3 tests/store.py` in the ZTS container to test session cleanup,
+the cache, concurrent requests and LMDB process workers. With the disposable
+Composer fixtures installed, `python3 tests/store_adapters.py` also exercises
+the Symfony and Laravel adapters. See the [verification commands](shared-store.md#verify-the-installation)
+for the optional FrankenPHP comparison. The Rust table tests run independently
+of PHP with `cargo test --locked -p phrust-store`.
+
+The binary is `target/zts/release/phrust`. Run it in the ZTS image so
+the dynamic loader finds the matching library. The image installs the
+embedded PHP build in `/opt/php-zts`. The distribution's PHP CLI remains
+available to Composer. Keep the two sets of PHP extensions separate.
+
+For a custom installation built with `--enable-zts --enable-embed=shared`,
+set `PHRUST_PHP_CONFIG` to its `bin/php-config`, point `LD_LIBRARY_PATH`
+at its `lib` directory and build with `CARGO_TARGET_DIR=target/zts`.
+The headers and runtime library must come from the same installation.
+The shim initializes PHP's thread resource manager before SAPI startup,
+following [PHP's embedding implementation](https://github.com/php/php-src/blob/php-8.5.13/sapi/embed/php_embed.c).
+
+## Why the workspace tests use `--test-threads=1`
+
+PHP module startup runs once per process. The default build also shares
+request globals across the entire process. The interpreter tests rely on
+the owner thread to start and end requests. The ZTS tests exercise the
+separate worker attachment API using a running server.
 
 ## Why the `target` directory is a volume
 
@@ -106,17 +143,13 @@ FrankenPHP classic together, on the same application and the same worker script,
 warming each until its throughput settles. The current numbers and what they mean
 are in [benchmarks](benchmarks.md).
 
-The point of running it every time is to find out whether phrust is faster, not
-to confirm that it is. On Symfony and Laravel it is currently 1.2-1.4x behind
-FrankenPHP in worker mode, and the profile said why: the master burned two cores
-relaying requests while the children sat idle a quarter of the time. `pool.direct`
-is that change — it takes the master out of the request path and is worth about
-1.8x — and FrankenPHP is still about 1.37x ahead of it.
-
-That deficit is a roughly fixed per-request cost, so it decides a benchmark whose
-response is a few bytes and disappears on one that is not: the same comparison
-running a resident Magento application on both servers is a tie. Neither result
-excuses the other, and both are in [benchmarks](benchmarks.md).
+The four-way script measures the process-isolated server. To compare the
+[in-process pool](worker-mode.md#in-process-workers), use the ZTS release
+binary with `--mode worker --in-process --children 4`. Check the actual
+PHP version in each worker and use the same PHP release, fixture, OPcache
+settings and concurrency on both servers. Record loaded extensions and
+SAPI differences. See the [matched worker results](benchmarks.md#in-process-workers-on-php-859)
+for the run lengths, routes and CPU affinity.
 
 Two things the script checks that a throughput number alone would not:
 

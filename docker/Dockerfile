@@ -5,7 +5,7 @@ FROM fedora:44
 # (Task 18) use it as a correctness oracle.
 RUN dnf -y install \
         php-cli php-devel php-embedded php-opcache php-fpm \
-        gcc make git curl-minimal procps-ng \
+        gcc make git curl-minimal procps-ng python3 \
     && dnf clean all
 
 # Extensions real applications need. Symfony wants dom/mbstring/intl/pdo;

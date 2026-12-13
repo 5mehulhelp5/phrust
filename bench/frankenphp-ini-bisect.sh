@@ -30,8 +30,7 @@ B=/tmp/fp-bisect
 MIN_BYTES=${MIN_BYTES:-50000}   # the Magento homepage is ~108 kB
 READY_SECONDS=${READY_SECONDS:-600}
 rm -rf $B; mkdir -p $B
-cleanup() { pkill -9 -f frankenphp 2>/dev/null; }
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 cat > $B/Caddyfile <<EOF
 {
@@ -91,7 +90,7 @@ for r in 1 2; do
     ./bench/bin/oha -z 8s -c 8 --no-tui http://127.0.0.1:18251/ >/dev/null 2>&1
     got[$n]=$(./bench/bin/oha -z 10s -c 8 --no-tui http://127.0.0.1:18251/ 2>/dev/null | awk '/Requests\/sec/ {print $2}')
     # `wait` on the killed job, so bash does not print "Killed" for each one.
-    pkill -9 -f frankenphp 2>/dev/null; wait 2>/dev/null; sleep 2
+    stop_benchmark_jobs; sleep 2
   done
   printf "  round %s:" "$r"
   for n in $NAMES; do printf "  %s=%s(%sB)" "$n" "${got[$n]}" "${size[$n]}"; done

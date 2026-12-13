@@ -37,12 +37,7 @@ HOSTHDR=${MCUBE_HOST:-mcube.test}
 WARM=${WARM:-60}
 B=/tmp/mcube-mem
 
-cleanup() {
-  pkill -9 -f "target/release/phrust" 2>/dev/null
-  pkill -9 -f frankenphp 2>/dev/null
-  wait 2>/dev/null
-}
-trap cleanup EXIT
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 rm -rf $B; mkdir -p $B
 export HOME=$B XDG_CONFIG_HOME=$B XDG_DATA_HOME=$B
 
@@ -84,7 +79,7 @@ warm() { # port
 }
 
 frankenphp_at() { # workers
-  cleanup; sleep 3
+  stop_benchmark_jobs; sleep 3
   cat > $B/Caddyfile <<EOF
 {
 	auto_https off
@@ -116,7 +111,7 @@ EOF
 }
 
 phrust_at() { # workers [preboot]
-  cleanup; sleep 3
+  stop_benchmark_jobs; sleep 3
   ./target/release/phrust serve --listen 127.0.0.1:18311 \
     --worker /work/docs/fixtures/mcube/phrust-worker.php \
     --docroot "$PUB" --index mcube.php --children "$1" --mode worker \

@@ -8,14 +8,17 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use phrust_proto::PhpRequest;
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, watch};
+use tokio::time::timeout;
 
-use crate::pool::Pool;
+use crate::pool::{Pool, PoolError};
 use phrust_routing::{Resolution, Routing, resolve};
 
 /// What the server serves.
@@ -31,11 +34,7 @@ pub struct Site {
 
 /// Wall clock a client gets to deliver its request line and headers.
 ///
-/// The same bound a child enforces in direct mode, and the same reasoning:
-/// slowloris is a total-time attack, so only a total-time bound ends it. The
-/// master is far less exposed than a child — a stalled connection here costs a
-/// task rather than a whole interpreter — but "less exposed" is not "bounded",
-/// and nothing else caps how many stalled connections may exist at once.
+/// Applied independently of the connection and body budgets.
 const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Failures that stop the server.
@@ -67,9 +66,13 @@ pub async fn serve(
         .chain(route_pools.iter().map(|(_, p)| Arc::clone(p)))
         .collect();
 
+    let mut connections = tokio::task::JoinSet::new();
+    let (shutdown, _) = watch::channel(());
+    let budget = Arc::new(Semaphore::new(128 * 1024 * 1024));
     loop {
         let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => accepted?,
+            _ = connections.join_next(), if !connections.is_empty() => continue,
+            accepted = listener.accept(), if connections.len() < 1024 => accepted?,
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
         };
@@ -78,7 +81,9 @@ pub async fn serve(
         let route_pools = route_pools.clone();
         let site = site.clone();
         let remote_addr = peer.ip().to_string();
-        tokio::spawn(async move {
+        let mut stop = shutdown.subscribe();
+        let budget = budget.clone();
+        connections.spawn(async move {
             let service = service_fn(move |request| {
                 handle(
                     request,
@@ -87,75 +92,53 @@ pub async fn serve(
                     route_pools.clone(),
                     site.clone(),
                     remote_addr.clone(),
+                    budget.clone(),
                 )
             });
-            if let Err(error) = hyper::server::conn::http1::Builder::new()
-                // hyper has a 30-second header-read timeout and drops it
-                // silently unless a timer is installed, so without this line
-                // there was no bound at all: a connection that sent half a
-                // header block held a task and its buffers indefinitely, and
-                // nothing above the accept loop caps how many of those exist.
-                // The child enforces the same bound for the same reason and
-                // calls it the request head; this is that number.
+            let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEAD_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-            {
+                .serve_connection(TokioIo::new(stream), service);
+            tokio::pin!(connection);
+            let result = tokio::select! {
+                result = &mut connection => result,
+                _ = stop.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    connection.await
+                }
+            };
+            if let Err(error) = result {
                 tracing::debug!(%error, "connection closed");
             }
         });
     }
 
-    drain(&all_pools, shutdown_grace).await;
-    Ok(())
-}
-
-/// Waits for in-flight requests to finish, for at most `grace`.
-///
-/// The listener is closed by the time this runs, so nothing new can arrive;
-/// this is only about what was already being served. A child holds a permit for
-/// the whole time it serves, so a pool with no busy children has nothing left
-/// in flight.
-///
-/// Bounded deliberately. An unbounded wait is how a stop fails to end: the
-/// process releases its listener, drains most of the way, then sits on a couple
-/// of long-lived connections. Nothing notices, because the port is free and the
-/// replacement started cleanly — until the dead processes accumulate and the
-/// host runs out of memory.
-async fn drain(pools: &[Arc<Pool>], grace: std::time::Duration) {
-    let busy = |pools: &[Arc<Pool>]| pools.iter().map(|pool| pool.busy()).sum::<usize>();
-
-    let outstanding = busy(pools);
-    if outstanding == 0 {
-        tracing::info!("stopping; nothing in flight");
-        return;
+    drop(listener);
+    for pool in &all_pools {
+        pool.begin_drain();
     }
-    if grace.is_zero() {
-        tracing::warn!(outstanding, "stopping immediately; in-flight requests dropped");
-        return;
-    }
-
-    tracing::info!(
-        outstanding,
-        grace_seconds = grace.as_secs(),
-        "stopping; letting in-flight requests finish"
-    );
-    let deadline = tokio::time::Instant::now() + grace;
-    while tokio::time::Instant::now() < deadline {
-        if busy(pools) == 0 {
-            tracing::info!("drained");
-            return;
+    shutdown.send_replace(());
+    let drain = async {
+        while connections.join_next().await.is_some() {}
+        // Client disconnects can leave independent dispatch tasks running.
+        while all_pools.iter().any(|pool| pool.busy() != 0) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    if timeout(shutdown_grace, drain).await.is_err() {
+        for pool in &all_pools {
+            pool.cancel_queued();
+        }
+        tracing::warn!(
+            connections = connections.len(),
+            busy = all_pools.iter().map(|p| p.busy()).sum::<usize>(),
+            grace_seconds = shutdown_grace.as_secs(),
+            "grace period expired with requests still running"
+        );
+    } else {
+        tracing::info!("drained");
     }
-    // Say how many were abandoned and how long was allowed: an operator seeing
-    // this needs to know whether to raise the grace or fix the slow path.
-    tracing::warn!(
-        outstanding = busy(pools),
-        grace_seconds = grace.as_secs(),
-        "grace period expired with requests still running; abandoning them"
-    );
+    Ok(())
 }
 
 /// Whether a header from PHP describes the framing of the response.
@@ -283,11 +266,10 @@ async fn handle(
     route_pools: Vec<(String, Arc<Pool>)>,
     site: Site,
     remote_addr: String,
+    budget: Arc<Semaphore>,
 ) -> Result<Response<ResponseBody>, Infallible> {
     let method = request.method().as_str().to_owned();
     let uri = request.uri().path().to_owned();
-    // Kept because the PhpRequest below takes ownership of `uri`.
-    let path_for_routing = uri.clone();
 
     // Decide what this path means before reading a body: a static file or a
     // refusal never needs one.
@@ -337,8 +319,8 @@ async fn handle(
     };
     // A fallback script is told which path it was asked for, and Apache's
     // rewrite replaces the query rather than appending to it.
-    let query = rewritten_query
-        .unwrap_or_else(|| request.uri().query().unwrap_or_default().to_owned());
+    let query =
+        rewritten_query.unwrap_or_else(|| request.uri().query().unwrap_or_default().to_owned());
     let headers = request
         .headers()
         .iter()
@@ -367,23 +349,22 @@ async fn handle(
             .body(fixed(Bytes::from_static(b"413 Payload Too Large")))
             .expect("response is well formed"));
     }
-    let body = match http_body_util::Limited::new(request.into_body(), MAX_BODY as usize)
-        .collect()
-        .await
-    {
-        Ok(collected) => collected.to_bytes().to_vec(),
-        // Over the cap, or the client stopped sending. Running the request
-        // anyway with an empty body is the dangerous answer: a chunked upload
-        // past the ceiling declares no Content-Length, so the check above
-        // never fires, and the endpoint would see a well-formed request with
-        // empty $_POST rather than a refusal — a truncated checkout that looks
-        // like an intentional one.
-        Err(_) => {
-            return Ok(Response::builder()
-                .status(StatusCode::PAYLOAD_TOO_LARGE)
-                .body(fixed(Bytes::from_static(b"413 Payload Too Large")))
-                .expect("response is well formed"));
-        }
+    // Reserve before collecting, including time queued for a worker.
+    // Unknown (chunked) bodies must fit in full without a second reservation.
+    let reserve = request
+        .body()
+        .size_hint()
+        .upper()
+        .unwrap_or(MAX_BODY)
+        .min(MAX_BODY);
+    let Ok(_reservation) = budget.try_acquire_many_owned(reserve as u32) else {
+        return Ok(error_response(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    let collect = http_body_util::Limited::new(request.into_body(), MAX_BODY as usize).collect();
+    let body = match timeout(Duration::from_secs(30), collect).await {
+        Ok(Ok(collected)) => collected.to_bytes().to_vec(),
+        Ok(Err(_)) => return Ok(error_response(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(_) => return Ok(error_response(StatusCode::REQUEST_TIMEOUT)),
     };
 
     let php_request = PhpRequest {
@@ -409,7 +390,7 @@ async fn handle(
         (phrust_routing::Origin::Fallback, Some(fallback)) => fallback,
         _ => route_pools
             .iter()
-            .filter(|(prefix, _)| route_matches(&path_for_routing, prefix))
+            .filter(|(prefix, _)| route_matches(&php_request.uri, prefix))
             .max_by_key(|(prefix, _)| prefix.len())
             .map(|(_, routed)| routed)
             .unwrap_or(&pool),
@@ -427,7 +408,7 @@ async fn handle(
             }
             // A header value hyper rejects must not panic the whole connection
             // task: fall back to a 502 the way a dispatch failure does.
-            match builder.body(fixed(Bytes::from(php_response.body))) {
+            match builder.body(fixed(php_response.into_body())) {
                 Ok(response) => Ok(response),
                 Err(error) => {
                     tracing::error!(%error, "PHP produced a header the server cannot send");
@@ -440,12 +421,20 @@ async fn handle(
         }
         Err(error) => {
             tracing::error!(%error, "dispatch failed");
-            Ok(Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .body(fixed(Bytes::from_static(b"502 Bad Gateway")))
-                .expect("response is well formed"))
+            Ok(error_response(match error {
+                PoolError::Busy => StatusCode::SERVICE_UNAVAILABLE,
+                PoolError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                _ => StatusCode::BAD_GATEWAY,
+            }))
         }
     }
+}
+
+fn error_response(status: StatusCode) -> Response<ResponseBody> {
+    Response::builder()
+        .status(status)
+        .body(fixed(Bytes::from(status.to_string())))
+        .expect("static HTTP error response")
 }
 
 #[cfg(test)]
@@ -500,7 +489,10 @@ mod tests {
     #[test]
     fn a_prefix_with_a_trailing_slash_owns_the_directory_not_the_name() {
         assert!(route_matches("/rest/V1/orders", "/rest/"));
-        assert!(!route_matches("/rest", "/rest/"), "as in nginx: a location ending in '/' does not own the bare name");
+        assert!(
+            !route_matches("/rest", "/rest/"),
+            "as in nginx: a location ending in '/' does not own the bare name"
+        );
         assert!(!route_matches("/restaurant", "/rest/"));
     }
 

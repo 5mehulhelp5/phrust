@@ -79,3 +79,42 @@ pub fn terminate_process_group(pgid: u32) {
     // an ignored error.
     unsafe { libc::kill(-(pgid as i32), libc::SIGKILL) };
 }
+
+/// Process-local wall-clock deadline, independent of PHP's CPU timer.
+/// Only armed in the serving child. The kernel deletes the timer on exit
+/// and never transfers it to a replacement or to a forked process.
+pub(crate) struct Watchdog(libc::timer_t);
+
+impl Watchdog {
+    pub(crate) fn arm(seconds: u32) -> Self {
+        // SAFETY: Linux accepts zero-initialized sigevent and itimerspec
+        // structures. The signal has no pointer payload or userspace handler.
+        unsafe {
+            let mut event: libc::sigevent = std::mem::zeroed();
+            event.sigev_notify = libc::SIGEV_SIGNAL;
+            event.sigev_signo = libc::SIGKILL;
+            let mut timer = std::ptr::null_mut();
+            let mut spec: libc::itimerspec = std::mem::zeroed();
+            spec.it_value.tv_sec = seconds.max(1).into();
+            if libc::timer_create(libc::CLOCK_MONOTONIC, &mut event, &mut timer) != 0
+                || libc::timer_settime(timer, 0, &spec, std::ptr::null_mut()) != 0
+            {
+                eprintln!(
+                    "phrust: cannot arm request watchdog: {}",
+                    std::io::Error::last_os_error()
+                );
+                libc::_exit(1);
+            }
+            Self(timer)
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        // SAFETY: this guard uniquely owns a successfully created timer.
+        unsafe {
+            libc::timer_delete(self.0);
+        }
+    }
+}

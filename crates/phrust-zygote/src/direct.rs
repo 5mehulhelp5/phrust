@@ -136,8 +136,7 @@ impl TimedStream {
     /// Replaces the head budget with the allowance for a body of `length`.
     pub(crate) fn begin_body(&mut self, length: usize, deadlines: &Deadlines) {
         let rate = deadlines.body_rate.max(1);
-        let allowance =
-            deadlines.body_grace + Duration::from_secs_f64(length as f64 / rate as f64);
+        let allowance = deadlines.body_grace + Duration::from_secs_f64(length as f64 / rate as f64);
         self.until = Some(Instant::now() + allowance);
         // The head is past, however it arrived. On a pipelined connection it
         // was served entirely from the BufReader's buffer, so no underlying
@@ -271,7 +270,10 @@ fn sockaddr(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
                 (*target).sin_port = v4.port().to_be();
                 (*target).sin_addr.s_addr = u32::from_ne_bytes(v4.ip().octets());
             }
-            (storage, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t)
+            (
+                storage,
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+            )
         }
         SocketAddr::V6(v6) => {
             let target = std::ptr::addr_of_mut!(storage).cast::<libc::sockaddr_in6>();
@@ -281,7 +283,10 @@ fn sockaddr(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
                 (*target).sin6_port = v6.port().to_be();
                 (*target).sin6_addr.s6_addr = v6.ip().octets();
             }
-            (storage, std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t)
+            (
+                storage,
+                std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+            )
         }
     }
 }
@@ -343,7 +348,11 @@ pub(crate) fn read_request(
             return ReadOutcome::Reject(431);
         }
         let mut header = String::new();
-        match reader.by_ref().take(limit::HEADER_LINE).read_line(&mut header) {
+        match reader
+            .by_ref()
+            .take(limit::HEADER_LINE)
+            .read_line(&mut header)
+        {
             Ok(0) => return ReadOutcome::Disconnect,
             Ok(_) => {}
             Err(_) => return ended(reader),
@@ -447,12 +456,16 @@ pub(crate) fn read_request(
     // master receives this already resolved by hyper, so a child that routed on
     // the whole string would run a different script for the same request. The
     // resolution rules are shared between them precisely so that cannot happen.
-    let target = match target.split_once("://") {
-        Some((_, authority_and_path)) => match authority_and_path.find('/') {
-            Some(slash) => authority_and_path[slash..].to_owned(),
+    let target = if !target.starts_with('/')
+        && let Some((_, rest)) = target.split_once("://")
+    {
+        match rest.find(['/', '?', '#']) {
+            Some(start) if rest[start..].starts_with('/') => rest[start..].to_owned(),
+            Some(start) => format!("/{}", &rest[start..]),
             None => "/".to_owned(),
-        },
-        None => target,
+        }
+    } else {
+        target
     };
     // A fragment is not part of a request target — clients do not send one and
     // hyper drops it — so keeping it would route on a path the master never
@@ -496,27 +509,48 @@ pub(crate) fn write_response(
     headers: &[(String, String)],
     body: &[u8],
     keep_alive: bool,
+    head: bool,
 ) -> std::io::Result<()> {
-    let mut out = Vec::with_capacity(body.len() + 256);
+    write_head(stream, status, headers, body.len() as u64, keep_alive)?;
+    if !head && body_allowed(status) {
+        stream.write_all(body)?;
+    }
+    Ok(())
+}
+
+fn body_allowed(status: u16) -> bool {
+    !matches!(status, 100..=199 | 204 | 304)
+}
+
+fn write_head(
+    stream: &mut TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    length: u64,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(256);
     out.extend_from_slice(format!("HTTP/1.1 {status} {}\r\n", reason(status)).as_bytes());
     for (name, value) in headers {
         // The framing is phrust's to decide, so an application that sets its
         // own would produce two of them.
-        if name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("connection") {
+        if name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("connection")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+        {
             continue;
         }
         out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
     }
-    out.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+    if body_allowed(status) {
+        out.extend_from_slice(format!("content-length: {length}\r\n").as_bytes());
+    }
     out.extend_from_slice(if keep_alive {
         b"connection: keep-alive\r\n"
     } else {
         b"connection: close\r\n"
     });
     out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(body);
-    // One write for head and body together: two would be two syscalls, and at
-    // this level that is the cost being removed.
     stream.write_all(&out)
 }
 
@@ -544,7 +578,7 @@ fn reason(status: u16) -> &'static str {
 
 /// Serves a static file or a refusal without involving PHP.
 ///
-/// Returns `true` when the request was answered here.
+/// Returns the script to run, or None if no script was resolved.
 pub(crate) fn serve_without_php(
     stream: &mut TcpStream,
     docroot: Option<&Path>,
@@ -558,28 +592,38 @@ pub(crate) fn serve_without_php(
         return None;
     };
 
-    match resolve(docroot, &request.path, index, routing) {
-        script @ Resolution::Script { .. } => Some(script),
+    let head = request.method == "HEAD";
+    let result = match resolve(docroot, &request.path, index, routing) {
+        script @ Resolution::Script { .. } => return Some(script),
         Resolution::Static { path } => {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let headers = vec![(
+            let opened =
+                std::fs::File::open(&path).and_then(|file| Ok((file.metadata()?.len(), file)));
+            match opened {
+                Ok((length, file)) => {
+                    let headers = [(
                         "content-type".to_owned(),
                         phrust_routing::content_type(&path).to_owned(),
                     )];
-                    let _ = write_response(stream, 200, &headers, &bytes, request.keep_alive);
+                    write_head(stream, 200, &headers, length, request.keep_alive).and_then(|()| {
+                        if !head && std::io::copy(&mut file.take(length), stream)? != length {
+                            return Err(std::io::ErrorKind::UnexpectedEof.into());
+                        }
+                        Ok(())
+                    })
                 }
                 Err(_) => {
-                    let _ = write_response(stream, 404, &[], b"Not Found\n", request.keep_alive);
+                    write_response(stream, 404, &[], b"404 Not Found", request.keep_alive, head)
                 }
             }
-            None
         }
         Resolution::NotFound => {
-            let _ = write_response(stream, 404, &[], b"Not Found\n", request.keep_alive);
-            None
+            write_response(stream, 404, &[], b"404 Not Found", request.keep_alive, head)
         }
+    };
+    if result.is_err() {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
     }
+    None
 }
 
 #[cfg(test)]
@@ -714,15 +758,24 @@ mod tests {
         // The number is fictional; the point is that a huge Content-Length is
         // rejected on the header, never turned into an allocation.
         let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length: 999999999999\r\n\r\n");
-        assert!(matches!(outcome, ReadOutcome::Reject(413)), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(413)),
+            "{}",
+            label(&outcome)
+        );
     }
 
     #[test]
     fn a_chunked_body_is_refused_rather_than_desynced() {
         // Decoding is not implemented; accepting it would leave chunk framing on
         // the socket to be read as the next request. That is request smuggling.
-        let outcome = parse(b"POST /f HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
-        assert!(matches!(outcome, ReadOutcome::Reject(411)), "{}", label(&outcome));
+        let outcome =
+            parse(b"POST /f HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(411)),
+            "{}",
+            label(&outcome)
+        );
     }
 
     #[test]
@@ -738,7 +791,10 @@ mod tests {
     #[test]
     fn an_over_long_header_line_is_refused() {
         let mut raw = b"GET / HTTP/1.1\r\nX-Big: ".to_vec();
-        raw.extend(std::iter::repeat_n(b'a', (limit::HEADER_LINE as usize) + 10));
+        raw.extend(std::iter::repeat_n(
+            b'a',
+            (limit::HEADER_LINE as usize) + 10,
+        ));
         raw.extend_from_slice(b"\r\n\r\n");
         assert!(matches!(parse(&raw), ReadOutcome::Reject(431)));
     }
@@ -746,7 +802,10 @@ mod tests {
     #[test]
     fn an_over_long_request_line_is_refused() {
         let mut raw = b"GET /".to_vec();
-        raw.extend(std::iter::repeat_n(b'a', (limit::REQUEST_LINE as usize) + 10));
+        raw.extend(std::iter::repeat_n(
+            b'a',
+            (limit::REQUEST_LINE as usize) + 10,
+        ));
         raw.extend_from_slice(b" HTTP/1.1\r\n\r\n");
         assert!(matches!(parse(&raw), ReadOutcome::Reject(414)));
     }
@@ -755,7 +814,10 @@ mod tests {
     fn a_garbage_request_line_is_rejected_not_disconnected() {
         // A client that says something, but not a request, gets a 400 — distinct
         // from one that says nothing and is dropped.
-        assert!(matches!(parse(b"not a request\r\n\r\n"), ReadOutcome::Reject(400)));
+        assert!(matches!(
+            parse(b"not a request\r\n\r\n"),
+            ReadOutcome::Reject(400)
+        ));
     }
 
     #[test]
@@ -778,7 +840,11 @@ mod tests {
     #[test]
     fn a_drip_fed_request_line_hits_the_head_deadline() {
         let (outcome, elapsed) = serve(tight(), drip(b"GET /", b'a'));
-        assert!(matches!(outcome, ReadOutcome::Reject(408)), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(408)),
+            "{}",
+            label(&outcome)
+        );
         assert!(
             elapsed < Duration::from_millis(1500),
             "the parser was held {elapsed:?}; the client dripped for 2s, so the \
@@ -789,7 +855,11 @@ mod tests {
     #[test]
     fn a_drip_fed_header_block_hits_the_head_deadline() {
         let (outcome, elapsed) = serve(tight(), drip(b"GET / HTTP/1.1\r\nHost: a\r\n", b'X'));
-        assert!(matches!(outcome, ReadOutcome::Reject(408)), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(408)),
+            "{}",
+            label(&outcome)
+        );
         assert!(
             elapsed < Duration::from_millis(1500),
             "the parser was held {elapsed:?}; the head deadline did not end it"
@@ -804,7 +874,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1500));
             drop(client);
         });
-        assert!(matches!(outcome, ReadOutcome::Disconnect), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Disconnect),
+            "{}",
+            label(&outcome)
+        );
         assert!(
             elapsed < Duration::from_millis(1000),
             "the child was held {elapsed:?}, well past the 250ms idle allowance"
@@ -864,7 +938,11 @@ mod tests {
         let (server, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(TimedStream::new(server));
         let first = read_request(&mut reader, &deadlines);
-        assert!(matches!(first, ReadOutcome::Request(_)), "{}", label(&first));
+        assert!(
+            matches!(first, ReadOutcome::Request(_)),
+            "{}",
+            label(&first)
+        );
         let second = read_request(&mut reader, &deadlines);
         sender.join().ok();
         match second {
@@ -894,7 +972,8 @@ mod tests {
         // routed on the whole string, so one request named a different script
         // depending on which of them answered it — and phrust-routing exists
         // on the premise that the answer cannot depend on that.
-        let absolute = request(b"GET http://example.com/static/a.css?v=1 HTTP/1.1\r\nHost: a\r\n\r\n");
+        let absolute =
+            request(b"GET http://example.com/static/a.css?v=1 HTTP/1.1\r\nHost: a\r\n\r\n");
         assert_eq!(absolute.path, "/static/a.css");
         assert_eq!(absolute.query, "v=1");
 
@@ -917,15 +996,21 @@ mod tests {
         // smallest) is a choice, and any choice a proxy makes differently
         // leaves the remainder of the body on the socket to be read as the
         // next request.
-        let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 100\r\n\r\nhello");
-        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+        let outcome =
+            parse(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 100\r\n\r\nhello");
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(400)),
+            "{}",
+            label(&outcome)
+        );
     }
 
     #[test]
     fn a_repeated_content_length_with_the_same_value_is_allowed() {
         // RFC 7230 §3.3.3 permits this explicitly, and there is no ambiguity
         // to exploit: every value says the same thing.
-        let request = request(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello");
+        let request =
+            request(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello");
         assert_eq!(request.body, b"hello");
     }
 
@@ -963,7 +1048,11 @@ mod tests {
         // requires rejecting it, precisely because implementations that trim
         // the name and implementations that do not will frame differently.
         let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length : 5\r\n\r\nhello");
-        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(400)),
+            "{}",
+            label(&outcome)
+        );
     }
 
     #[test]
@@ -972,7 +1061,11 @@ mod tests {
         // with whitespace. Skipping the continuation reads this as 5; honouring
         // it reads 50. Both are defensible, which is the problem.
         let outcome = parse(b"POST /f HTTP/1.1\r\nContent-Length: 5\r\n 0\r\n\r\nhello");
-        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(400)),
+            "{}",
+            label(&outcome)
+        );
     }
 
     #[test]
@@ -982,7 +1075,11 @@ mod tests {
         // that reads the line as a header and phrust that ignores it no longer
         // agree about the request.
         let outcome = parse(b"GET / HTTP/1.1\r\nHost: a\r\ngarbage\r\n\r\n");
-        assert!(matches!(outcome, ReadOutcome::Reject(400)), "{}", label(&outcome));
+        assert!(
+            matches!(outcome, ReadOutcome::Reject(400)),
+            "{}",
+            label(&outcome)
+        );
     }
 
     #[test]
@@ -990,8 +1087,17 @@ mod tests {
         // Chunked was already refused. Anything else in this header still
         // changes how the body is framed, and phrust decodes none of it, so
         // there is nothing to gain by accepting one and everything to lose.
-        for value in ["chunked", "identity", "gzip", "chunked, gzip", "CHUNKED", "x"] {
-            let raw = format!("POST /f HTTP/1.1\r\nTransfer-Encoding: {value}\r\nContent-Length: 5\r\n\r\nhello");
+        for value in [
+            "chunked",
+            "identity",
+            "gzip",
+            "chunked, gzip",
+            "CHUNKED",
+            "x",
+        ] {
+            let raw = format!(
+                "POST /f HTTP/1.1\r\nTransfer-Encoding: {value}\r\nContent-Length: 5\r\n\r\nhello"
+            );
             let outcome = parse(raw.as_bytes());
             assert!(
                 matches!(outcome, ReadOutcome::Reject(411)),

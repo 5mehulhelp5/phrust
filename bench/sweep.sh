@@ -1,6 +1,7 @@
 #!/bin/bash
 # How does the server's share of a request change as the application does more?
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 mkdir -p /tmp/nginx /tmp/fpm
 rm -rf /tmp/phrust-workload
 
@@ -39,4 +40,4 @@ run "10 db + 20 files"                    "q=10&f=20"             400
 run "50 db + 50 files + cpu"              "q=50&f=50&c=20"        200
 run "same, served from file cache"        "q=50&f=50&c=20&cache=1" 800
 
-pkill -f "0.0.0.0:8093"; pkill nginx; pkill php-fpm
+stop_benchmark_jobs

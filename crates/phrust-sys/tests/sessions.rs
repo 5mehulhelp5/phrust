@@ -40,7 +40,13 @@ fn field<'a>(body: &'a str, key: &str) -> &'a str {
 
 #[test]
 fn sessions_do_not_leak_across_requests_on_a_reused_child() {
-    phrust_sys::init("session.save_path=/tmp\nsession.use_strict_mode=0\n").expect("engine init");
+    let path = std::env::temp_dir().join(format!("phrust-sessions-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    phrust_sys::init(&format!(
+        "session.save_path={}\nsession.use_strict_mode=0\n",
+        path.display()
+    ))
+    .expect("engine init");
     phrust_sys::request_startup().expect("boot request");
 
     const SID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -85,4 +91,5 @@ fn sessions_do_not_leak_across_requests_on_a_reused_child() {
         "session A was not persisted between requests"
     );
     assert_eq!(field(&third, "secret"), "secret-for-aaaaaa");
+    std::fs::remove_dir_all(path).unwrap();
 }

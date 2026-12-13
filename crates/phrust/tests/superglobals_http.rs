@@ -72,12 +72,7 @@ fn superglobals_survive_the_full_http_path() {
     ]);
 
     // --- POST form data on the same warm children ---
-    let post = curl(&[
-        "-s",
-        "-d",
-        "name=jakub&qty=3",
-        &format!("{base}/checkout"),
-    ]);
+    let post = curl(&["-s", "-d", "name=jakub&qty=3", &format!("{base}/checkout")]);
 
     // --- multipart upload ---
     let upload = curl(&[

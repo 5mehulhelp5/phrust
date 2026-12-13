@@ -8,6 +8,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 mod config;
+mod in_process;
 mod init;
 mod supervisor;
 
@@ -16,7 +17,11 @@ use phrust_zygote::Isolation;
 use supervisor::Supervisor;
 
 #[derive(Parser)]
-#[command(name = "phrust", version, about = "A Rust HTTP server with PHP booted once")]
+#[command(
+    name = "phrust",
+    version,
+    about = "A Rust HTTP server with PHP booted once"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -40,6 +45,9 @@ enum Command {
         /// Configuration file to read.
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Main php.ini file. Overrides php.ini_file in the config.
+        #[arg(long)]
+        php_ini: Option<PathBuf>,
         /// Address to listen on.
         #[arg(long)]
         listen: Option<SocketAddr>,
@@ -49,6 +57,9 @@ enum Command {
         /// Seconds to let in-flight requests finish after a stop signal.
         #[arg(long)]
         shutdown_grace: Option<u64>,
+        /// Wall-clock deadline for a PHP request in seconds.
+        #[arg(long)]
+        request_timeout: Option<u32>,
         /// Script executed once, before any fork.
         #[arg(long)]
         boot: Option<PathBuf>,
@@ -81,6 +92,9 @@ enum Command {
         /// Worker mode only.
         #[arg(long)]
         direct: Option<bool>,
+        /// Run worker threads inside this HTTP process. Requires ZTS PHP.
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        in_process: Option<bool>,
         /// Boot the worker script in the zygote and fork children into it.
         /// Worker mode only.
         #[arg(long)]
@@ -101,6 +115,10 @@ enum Command {
         /// Worker socket path.
         #[arg(long)]
         socket: PathBuf,
+        #[arg(long)]
+        ready_socket: Option<PathBuf>,
+        #[arg(long, default_value_t = 60)]
+        request_timeout: u32,
         /// Script executed once, before any fork.
         #[arg(long)]
         boot: Option<PathBuf>,
@@ -113,9 +131,15 @@ enum Command {
         /// Script that boots the application and loops, in worker mode.
         #[arg(long)]
         worker: Option<PathBuf>,
+        /// Main PHP configuration file for this pool.
+        #[arg(long)]
+        php_ini: Option<PathBuf>,
         /// Newline-separated PHP ini overrides.
         #[arg(long, default_value = "")]
         ini: String,
+        /// Serialized store configuration. Open LMDB only after fork.
+        #[arg(long)]
+        store: Option<String>,
         /// Isolation model: "worker", "request-cycle" or "fork-per-request".
         #[arg(long, default_value = "request-cycle")]
         isolation: String,
@@ -147,6 +171,8 @@ enum Command {
         /// Requests a child serves before exiting.
         #[arg(long)]
         requests_per_child: u32,
+        #[arg(long)]
+        recycle_memory_mib: Option<usize>,
     },
 }
 
@@ -174,11 +200,15 @@ fn main() {
         // single-threaded so that fork() is sound.
         Command::Zygote {
             socket,
+            ready_socket,
+            request_timeout,
             boot,
             handler,
             docroot,
             worker,
+            php_ini,
             ini,
+            store,
             isolation,
             direct_listen,
             preboot,
@@ -189,7 +219,9 @@ fn main() {
             no_execute,
             children,
             requests_per_child,
+            recycle_memory_mib,
         } => {
+            phrust_php::set_worker_recycle_limit(recycle_memory_mib);
             let isolation = match isolation.parse::<Isolation>() {
                 Ok(isolation) => isolation,
                 Err(error) => {
@@ -197,6 +229,17 @@ fn main() {
                     std::process::exit(2);
                 }
             };
+            if let Some(raw) = store {
+                let setup = toml::from_str(&raw)
+                    .map_err(|e| e.to_string())
+                    .and_then(|store| {
+                        phrust_store::install(store, false).map_err(|e| e.to_string())
+                    });
+                if let Err(error) = setup {
+                    eprintln!("zygote store: {error}");
+                    std::process::exit(2);
+                }
+            }
             let config = phrust_zygote::ZygoteConfig {
                 ini,
                 isolation,
@@ -205,6 +248,8 @@ fn main() {
                 handler_script: handler,
                 docroot,
                 socket_path: socket,
+                ready_socket,
+                request_timeout,
                 direct_listen,
                 preboot,
                 index,
@@ -227,15 +272,17 @@ fn main() {
                 requests_per_child,
             };
             // `run` returns `Result<Infallible, _>`: it only ever returns on failure.
-            let Err(error) = phrust_zygote::run(config);
+            let Err(error) = phrust_zygote::run_with_ini_file(config, php_ini.as_deref());
             eprintln!("zygote failed: {error}");
             std::process::exit(1);
         }
         Command::Serve {
             config,
+            php_ini,
             listen,
             status_listen,
             shutdown_grace,
+            request_timeout,
             boot,
             handler,
             docroot,
@@ -247,6 +294,7 @@ fn main() {
             requests_per_child,
             mode,
             direct,
+            in_process,
             preboot,
             fallback_children,
         } => {
@@ -262,6 +310,9 @@ fn main() {
             };
 
             // Flags override the file.
+            if let Some(file) = php_ini {
+                settings.php.ini_file = Some(file);
+            }
             if let Some(listen) = listen {
                 settings.server.listen = listen;
             }
@@ -270,6 +321,9 @@ fn main() {
             }
             if let Some(grace) = shutdown_grace {
                 settings.server.shutdown_grace = grace;
+            }
+            if let Some(timeout) = request_timeout {
+                settings.server.request_timeout = timeout;
             }
             if boot.is_some() {
                 settings.php.boot = boot;
@@ -303,6 +357,9 @@ fn main() {
             if let Some(direct) = direct {
                 settings.pool.direct = direct;
             }
+            if let Some(in_process) = in_process {
+                settings.pool.in_process = in_process;
+            }
             if let Some(preboot) = preboot {
                 settings.pool.preboot = preboot;
             }
@@ -324,12 +381,51 @@ fn main() {
                 std::process::exit(2);
             }
 
+            if let Err(error) = settings.validate() {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
             serve(settings)
         }
     }
 }
 
+fn configure_php(args: &mut Vec<std::ffi::OsString>, settings: &Config) {
+    if let Some(limit) = settings.pool.recycle_memory_mib {
+        args.push("--recycle-memory-mib".into());
+        args.push(limit.to_string().into());
+    }
+    if let Some(path) = &settings.php.ini_file {
+        args.push("--php-ini".into());
+        args.push(path.into());
+    }
+    if !settings.php.ini.is_empty() {
+        args.push("--ini".into());
+        args.push(settings.php.ini.clone().into());
+    }
+    if let Some(store) = &settings.store {
+        args.push("--store".into());
+        args.push(toml::to_string(store).expect("validated store").into());
+    }
+}
+
 fn serve(settings: Config) {
+    phrust_php::set_worker_recycle_limit(settings.pool.recycle_memory_mib);
+    if let Some(store) = &settings.store {
+        let setup = if settings.pool.in_process {
+            phrust_store::install(store.clone(), true)
+        } else {
+            // Validate permissions and create the environments before listening.
+            // Each worker will reopen them independently after fork.
+            phrust_store::Store::open(store)
+                .map(drop)
+                .and_then(|()| phrust_store::install(store.clone(), false))
+        };
+        if let Err(error) = setup {
+            eprintln!("cannot open store: {error}");
+            std::process::exit(2);
+        }
+    }
     let listen = settings.server.listen;
     let boot = settings.php.boot.clone();
     let docroot = settings.php.docroot.clone();
@@ -370,6 +466,60 @@ fn serve(settings: Config) {
             .expect("one of docroot or handler is set by this point")
             .join(&index)
     });
+    for line in config::suspect_ini_lines(&settings.php.ini) {
+        tracing::warn!(
+            line = %line,
+            "php.ini line is not a directive PHP will accept. Its comment \
+             character is ';', not '#'; a line PHP cannot parse invalidates the \
+             rest of the block, so directives after it are silently ignored"
+        );
+    }
+    let site = phrust_master::Site {
+        docroot: docroot.clone(),
+        index: index.clone(),
+        routing: phrust_master::Routing {
+            discover: settings.routing.discover,
+            static_files: settings.routing.static_files,
+            fallbacks: settings
+                .routing
+                .fallbacks
+                .iter()
+                .map(config::Fallback::to_routing)
+                .collect(),
+            no_execute: settings.routing.no_execute.clone(),
+        },
+    };
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    // A small relay keeps HTTP and IPC tasks on the same core more often.
+    // Scale with PHP concurrency and the CPUs available to run it. Respect
+    // an explicit thread count, e.g. for sites serving many static files.
+    if isolation == Isolation::Worker
+        && !direct
+        && std::env::var_os("TOKIO_WORKER_THREADS").is_none()
+    {
+        let capacity = settings.pool.route.iter().fold(
+            children.saturating_add(settings.pool.fallback_children),
+            |total, route| total.saturating_add(route.children),
+        );
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        runtime.worker_threads(capacity.min(available).div_ceil(8).max(1));
+    }
+    let runtime = runtime.enable_all().build().expect("tokio runtime");
+    let status_listener = settings.server.status_listen.map(|address| {
+        runtime
+            .block_on(tokio::net::TcpListener::bind(address))
+            .unwrap_or_else(|error| {
+                eprintln!("cannot bind status listener {address}: {error}");
+                std::process::exit(1);
+            })
+    });
+    if settings.pool.in_process {
+        if let Err(error) = in_process::serve(&settings, runtime, site, handler, status_listener) {
+            eprintln!("in-process server failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let socket = std::env::temp_dir().join(format!("phrust-{}.sock", std::process::id()));
     let handler_for_fallback = handler.clone();
     let index_name = index.clone();
@@ -385,18 +535,7 @@ fn serve(settings: Config) {
         "--requests-per-child".into(),
         requests_per_child.to_string().into(),
     ];
-    for line in config::suspect_ini_lines(&settings.php.ini) {
-        tracing::warn!(
-            line = %line,
-            "php.ini line is not a directive PHP will accept. Its comment \
-             character is ';', not '#'; a line PHP cannot parse invalidates the \
-             rest of the block, so directives after it are silently ignored"
-        );
-    }
-    if !settings.php.ini.is_empty() {
-        args.push("--ini".into());
-        args.push(settings.php.ini.clone().into());
-    }
+    configure_php(&mut args, &settings);
     if let Some(docroot) = &docroot {
         args.push("--docroot".into());
         args.push(docroot.clone().into());
@@ -446,9 +585,7 @@ fn serve(settings: Config) {
              execution does nothing and returns an empty 200. Use \
              --requests-per-child 1 unless the entry script is known to be \
              re-executable, or worker mode (pool.mode = \"worker\") to boot the \
-             application once and keep it. Reused children also leak about 3.5 kB per request \
-             that carries query, POST or cookie data - a known unfixed bug. See \
-             docs/internals/memory.md"
+             application once and keep it."
         );
     }
 
@@ -487,10 +624,7 @@ fn serve(settings: Config) {
                 "--static-files".into(),
                 settings.routing.static_files.to_string().into(),
             ];
-            if !settings.php.ini.is_empty() {
-                args.push("--ini".into());
-                args.push(settings.php.ini.clone().into());
-            }
+            configure_php(&mut args, &settings);
             if let Some(docroot) = &docroot {
                 args.push("--docroot".into());
                 args.push(docroot.clone().into());
@@ -514,23 +648,37 @@ fn serve(settings: Config) {
         );
     }
 
-    let supervisor = Arc::new(Supervisor::new(
-        std::env::current_exe().expect("current executable"),
-        args,
-        socket.clone(),
-    ));
-
-    if let Err(error) = supervisor.start() {
-        eprintln!("{error}");
-        std::process::exit(1);
-    }
-
-    // Restart the zygote if it dies. A plain thread, not a tokio task: the
-    // supervisor blocks, and the master never forks so threads are safe here.
-    let watcher = Arc::clone(&supervisor);
-    std::thread::spawn(move || watcher.supervise());
-
-    let pool = Arc::new(phrust_master::Pool::new(socket.clone(), children));
+    let _guard = runtime.enter();
+    let start_pool = |socket: PathBuf, children: usize, mut args: Vec<std::ffi::OsString>, env| {
+        let timeout = settings.server.request_timeout;
+        let pool = phrust_master::Pool::supervised(socket.clone(), children, timeout)
+            .unwrap_or_else(|error| {
+                eprintln!("cannot bind readiness socket: {error}");
+                std::process::exit(1)
+            });
+        args.extend([
+            "--ready-socket".into(),
+            socket.with_extension("live").into(),
+            "--request-timeout".into(),
+            timeout.to_string().into(),
+        ]);
+        let supervisor = Arc::new(Supervisor::with_env(
+            std::env::current_exe().expect("current executable"),
+            args,
+            socket,
+            env,
+        ));
+        if let Err(error) = supervisor.start() {
+            supervisor.stop();
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        let watcher = supervisor.clone();
+        let monitored = pool.clone();
+        std::thread::spawn(move || watcher.supervise(&monitored));
+        (supervisor, pool)
+    };
+    let (supervisor, pool) = start_pool(socket, children, args, Vec::new());
 
     // One worker pool per route prefix. Same machinery as the fallback pool,
     // pointed at a worker rather than at request-cycle children, and carrying an
@@ -576,10 +724,7 @@ fn serve(settings: Config) {
                 args.push("--no-execute".into());
                 args.push(prefix.clone().into());
             }
-            if !settings.php.ini.is_empty() {
-                args.push("--ini".into());
-                args.push(settings.php.ini.clone().into());
-            }
+            configure_php(&mut args, &settings);
             if let Some(docroot) = &docroot {
                 args.push("--docroot".into());
                 args.push(docroot.clone().into());
@@ -594,28 +739,8 @@ fn serve(settings: Config) {
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect();
 
-            let supervisor = Arc::new(Supervisor::with_env(
-                std::env::current_exe().expect("current executable"),
-                args,
-                socket.clone(),
-                env,
-            ));
-            if let Err(error) = supervisor.start() {
-                eprintln!("route pool {}: {error}", route.prefix);
-                std::process::exit(1);
-            }
-            let watcher = Arc::clone(&supervisor);
-            std::thread::spawn(move || watcher.supervise());
-            tracing::info!(
-                prefix = %route.prefix,
-                children = route.children,
-                "route pool ready"
-            );
-            (
-                route.prefix.clone(),
-                supervisor,
-                Arc::new(phrust_master::Pool::new(socket, route.children)),
-            )
+            let (supervisor, pool) = start_pool(socket, route.children, args, env);
+            (route.prefix.clone(), supervisor, pool)
         })
         .collect();
 
@@ -626,26 +751,9 @@ fn serve(settings: Config) {
         );
     }
 
-    let fallback_pool = fallback.map(|(socket, children, args)| {
-        let supervisor = Arc::new(Supervisor::new(
-            std::env::current_exe().expect("current executable"),
-            args,
-            socket.clone(),
-        ));
-        if let Err(error) = supervisor.start() {
-            eprintln!("fallback pool: {error}");
-            std::process::exit(1);
-        }
-        let watcher = Arc::clone(&supervisor);
-        std::thread::spawn(move || watcher.supervise());
-        tracing::info!(children, "fallback pool ready (request-cycle)");
-        (supervisor, Arc::new(phrust_master::Pool::new(socket, children)))
-    });
+    let fallback_pool =
+        fallback.map(|(socket, children, args)| start_pool(socket, children, args, Vec::new()));
 
-    // The zygote is spawned before the runtime is built. It is a separate
-    // process, so the master's threads cannot reach it - but building the
-    // runtime first would be a latent trap for anyone who later tries to move
-    // the zygote in-process. See docs/internals/fork-model.md.
     if direct {
         // Nothing to relay here: the children hold the listening socket. The
         // master stays to keep them alive, to answer on the status listener,
@@ -654,11 +762,7 @@ fn serve(settings: Config) {
         // in the children, where the master cannot see them — which is what
         // the shutdown_grace warning above is about.
         tracing::info!(%listen, children, "phrust listening (children serve directly)");
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
-        if let Some(status_listen) = settings.server.status_listen {
+        if let Some(listener) = status_listener {
             // The per-request gauges and counters read zero here — the master
             // no longer sees requests — but children, restarts, /health and
             // /ready are as real as ever, and restarts is the one that alerts.
@@ -668,7 +772,7 @@ fn serve(settings: Config) {
                 zygote_restarts: vec![("default".to_owned(), supervisor.restarts())],
             };
             runtime.spawn(async move {
-                if let Err(error) = phrust_master::serve_status(status_listen, status).await {
+                if let Err(error) = phrust_master::serve_status_listener(listener, status).await {
                     tracing::error!(%error, "status listener stopped");
                 }
             });
@@ -685,32 +789,13 @@ fn serve(settings: Config) {
                 _ = interrupt.recv() => {}
             }
         });
+        pool.begin_drain();
         supervisor.stop();
         return;
     }
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-
-    let site = phrust_master::Site {
-        docroot: docroot.clone(),
-        index,
-        routing: phrust_master::Routing {
-            discover: settings.routing.discover,
-            static_files: settings.routing.static_files,
-            fallbacks: settings
-                .routing
-                .fallbacks
-                .iter()
-                .map(config::Fallback::to_routing)
-                .collect(),
-            no_execute: settings.routing.no_execute.clone(),
-        },
-    };
     // Health and metrics, if configured, on their own listener.
-    if let Some(status_listen) = settings.server.status_listen {
+    if let Some(listener) = status_listener {
         let status = phrust_master::Status {
             pool: Arc::clone(&pool),
             named: fallback_pool
@@ -739,7 +824,7 @@ fn serve(settings: Config) {
                 .collect(),
         };
         runtime.spawn(async move {
-            if let Err(error) = phrust_master::serve_status(status_listen, status).await {
+            if let Err(error) = phrust_master::serve_status_listener(listener, status).await {
                 tracing::error!(%error, "status listener stopped");
             }
         });

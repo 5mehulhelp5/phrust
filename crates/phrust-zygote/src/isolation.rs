@@ -157,7 +157,12 @@ mod tests {
         assert_eq!("worker".parse(), Ok(Isolation::Worker));
         assert_eq!("request-cycle".parse(), Ok(Isolation::RequestCycle));
         assert_eq!("fork-per-request".parse(), Ok(Isolation::ForkPerRequest));
-        let error = "forkperrequest".parse::<Isolation>().expect_err("must be refused");
-        assert!(error.contains("forkperrequest"), "the error must name the typo: {error}");
+        let error = "forkperrequest"
+            .parse::<Isolation>()
+            .expect_err("must be refused");
+        assert!(
+            error.contains("forkperrequest"),
+            "the error must name the typo: {error}"
+        );
     }
 }

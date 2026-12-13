@@ -11,16 +11,32 @@
 
 use serde::{Deserialize, Serialize};
 
+// Postcard stores a byte slice and a sequence of u8 identically. Use its
+// bulk copy path for request and response bodies instead of visiting each byte.
+mod body {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        <&[u8]>::deserialize(deserializer).map(<[u8]>::to_vec)
+    }
+}
+
 /// Length of the frame header in bytes.
 pub const HEADER_LEN: usize = 4;
 
-/// Returns the protocol version this build speaks.
-///
-/// The master refuses to dispatch to a child reporting a different version,
-/// which turns a mid-upgrade mismatch into a clear error instead of a
-/// corrupted frame stream.
+/// Includes room for encoding and metadata above the 32 MiB body limit.
+pub const MAX_FRAME_LEN: usize = 34 * 1024 * 1024;
+
+/// Sent before every request, including the first one on a connection.
+pub const ACCEPTED: u8 = 3;
+
+/// Returns the protocol version in the connection preamble.
 pub const fn protocol_version() -> u32 {
-    1
+    ACCEPTED as u32
 }
 
 /// Failures decoding a frame.
@@ -43,6 +59,7 @@ pub struct PhpRequest {
     /// Request headers, in the order received.
     pub headers: Vec<(String, String)>,
     /// Request body, empty when there is none.
+    #[serde(with = "body")]
     pub body: Vec<u8>,
     /// Peer address, surfaced to PHP as `REMOTE_ADDR`.
     pub remote_addr: String,
@@ -70,7 +87,7 @@ pub enum Frame {
         headers: Vec<(String, String)>,
     },
     /// Child to master: a piece of the response body.
-    ResponseChunk(Vec<u8>),
+    ResponseChunk(#[serde(with = "body")] Vec<u8>),
     /// Child to master: the response is complete.
     ///
     /// `child_exiting` tells the master this child has reached its
@@ -85,11 +102,30 @@ pub enum Frame {
 
 /// Encodes a frame, including its length header.
 pub fn encode(frame: &Frame) -> Vec<u8> {
-    let payload = postcard::to_allocvec(frame).expect("frames are always encodable");
-    let mut wire = Vec::with_capacity(HEADER_LEN + payload.len());
-    wire.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    wire.extend_from_slice(&payload);
+    append(Vec::new(), frame)
+}
+
+fn append(mut wire: Vec<u8>, frame: &Frame) -> Vec<u8> {
+    let start = wire.len();
+    wire.extend_from_slice(&[0; HEADER_LEN]);
+    let mut wire = postcard::to_extend(frame, wire).expect("frames are always encodable");
+    let len = (wire.len() - start - HEADER_LEN) as u32;
+    wire[start..start + HEADER_LEN].copy_from_slice(&len.to_le_bytes());
     wire
+}
+
+/// Batch the three frames of a buffered response into one socket write.
+pub fn encode_response(
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    child_exiting: bool,
+) -> Vec<u8> {
+    let mut wire = append(Vec::new(), &Frame::ResponseHead { status, headers });
+    // Reserve room for the chunk and both remaining frames' metadata.
+    wire.reserve(body.len() + 2 * HEADER_LEN + 8);
+    let wire = append(wire, &Frame::ResponseChunk(body));
+    append(wire, &Frame::ResponseEnd { child_exiting })
 }
 
 /// Decodes a frame payload — the bytes *after* the length header.
@@ -108,7 +144,25 @@ mod tests {
 
     #[test]
     fn protocol_version_is_stable() {
-        assert_eq!(protocol_version(), 1);
+        assert_eq!(protocol_version(), 3);
+    }
+
+    #[test]
+    fn batched_response_keeps_individual_frame_boundaries() {
+        let headers = vec![("x-name".into(), "test".into())];
+        let body = vec![0xff; 65536];
+        let batch = encode_response(201, headers.clone(), body.clone(), true);
+        let frames = [
+            Frame::ResponseHead {
+                status: 201,
+                headers,
+            },
+            Frame::ResponseChunk(body),
+            Frame::ResponseEnd {
+                child_exiting: true,
+            },
+        ];
+        assert_eq!(batch, frames.iter().flat_map(encode).collect::<Vec<_>>());
     }
 
     #[test]

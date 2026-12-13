@@ -5,6 +5,10 @@ service. It is the only one of phrust's three models that does not rebuild your
 application on every request — and therefore the only one that can be faster
 than php-fpm rather than equal to it.
 
+Phrust resets PHP session state for every request. See
+[shared cache and sessions](shared-store.md) for the optional Rust store,
+lock behavior and framework integration.
+
 ## The contract
 
 `phrust_handle_request()` is a real PHP function, registered by phrust's SAPI at
@@ -12,7 +16,7 @@ module startup. Control is inverted: your script owns the loop.
 
 ```php
 <?php
-// Everything above the loop runs once, for the life of the process.
+// Everything above the loop runs once per worker boot.
 $kernel = require __DIR__ . '/bootstrap.php';
 
 while (phrust_handle_request(static function () use ($kernel): void {
@@ -23,7 +27,7 @@ while (phrust_handle_request(static function () use ($kernel): void {
 
 Each call blocks until a request arrives, installs its superglobals, invokes
 your closure, sends whatever it wrote, and returns `true` — or `false` when the
-child should retire, which ends the loop and the process.
+worker should retire, which ends that instance of the script.
 
 ```toml
 [php]
@@ -36,6 +40,65 @@ children = 16
 
 phrust refuses to start in worker mode without a script, and says which setting
 is missing.
+
+## In-process workers
+
+The experimental `--in-process` option runs HTTP and PHP under one PID.
+It requires the [thread-safe PHP build](development.md#build-with-thread-safe-php).
+After building the ZTS image, try the included worker from the repository root.
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -u "$(id -u):$(id -g)" -v "$PWD:/work" phrust-dev-zts \
+  target/zts/release/phrust serve --listen 0.0.0.0:8080 \
+  --mode worker --in-process --children 4 \
+  --handler fixtures/worker-loop/worker.php --worker fixtures/worker-loop/worker.php
+```
+
+Repeat `curl http://127.0.0.1:8080/` to see the same PID and different
+worker boot IDs. Each of the four dedicated PHP threads boots its own
+application and enters the same `phrust_handle_request()` loop. Existing
+worker scripts and their application reset hooks still apply.
+
+The HTTP server handles keep-alive connections, routing, static files and
+body budgets. Each PHP thread takes its next request from a shared FIFO.
+When work is waiting, the thread starts the next request without waiting
+for the HTTP runtime to assign it. When the queue is empty, the thread
+sleeps. An idle HTTP connection holds no PHP thread.
+
+The HTTP task reserves response space before joining the queue. At most
+`children + 4` requests can hold full reservations across queued work,
+active workers and buffered responses. A slow reader continues to use
+part of this budget until its response bytes are released.
+
+Admission has a 10-second deadline, including the wait for response
+space. If the HTTP task is cancelled before a worker claims its request,
+the queue releases that request and its reservation. An expired request
+returns 503 and never enters PHP. A worker that claims a request owns it
+through completion. Graceful shutdown lets accepted requests finish.
+When the grace period expires, the queue discards unclaimed work.
+
+The engine starts once. Each worker attaches its own PHP thread resources,
+including request globals and the shim's request strings. On a PHP fatal
+error or a configured recycle, Phrust ends the PHP request, closes
+persistent resources and boots the script again. PHP 8.4–8.6 keeps
+the thread attached until it exits. Extension module globals can outlive
+an application restart. See [thread attachment](internals/memory.md#why-thread-attachment-matters). A native crash in PHP or an extension affects the entire
+server. Use thread-safe extensions and avoid changing process-wide state
+such as the environment from a handler.
+
+On timeout the HTTP caller receives 504. A monitor signals Zend's atomic
+VM interrupt flag, even when the client has disconnected. Only the owning
+thread invokes PHP. At a VM interrupt point the shim leaves the handler,
+aborts the outstanding native session and retires the interpreter. Cleanup
+unregisters the thread at thread exit before releasing its Zend globals. Existing database
+writes, explicit session saves and other side effects can survive a timeout.
+
+Native calls can delay interruption. A thread holds its slot until it
+returns. If all live threads are overdue, readiness fails immediately and
+the process exits after 30 seconds of continuous unavailability. Run with
+a supervisor. For a hard per-request limit or independent crash recovery,
+choose process workers. See [request limits](configuration.md#request-limits).
 
 ## What it is worth
 
@@ -121,11 +184,11 @@ good page. The only symptom is that the application boots again on every
 request, and worker mode quietly degrades into something slower than
 request-cycle while still looking like it works.
 
-phrust clears the sentinel, and `worker_mode.rs` pins the behaviour: a handler
-that calls `exit()`, and one that throws, must both leave the boot id unchanged.
-An uncaught exception is reported to the client as PHP would report it, and the
-worker survives to serve the next request — one bad request must not cost the
-application its boot.
+phrust clears the sentinel for a normal `exit()`, so the next request
+keeps the same boot ID. An uncaught exception discards partial output,
+returns a generic 500 unless an error status was already set, and retires
+the worker. The next request receives a fresh child. The tests in
+`worker_mode.rs` exercise both paths.
 
 ## WordPress: why there is no recipe
 

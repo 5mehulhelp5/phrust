@@ -39,8 +39,7 @@ C=${C:-8}
 LOAD=${LOAD:-10s}
 PORT=18295
 
-cleanup() { pkill -9 -f "target/release/phrust" 2>/dev/null; wait 2>/dev/null; }
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 H1="Host: $HOSTHDR"
 H2="X-Forwarded-Proto: https"

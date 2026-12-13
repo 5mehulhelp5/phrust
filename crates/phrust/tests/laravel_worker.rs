@@ -18,7 +18,9 @@ fn app_root() -> PathBuf {
 }
 
 fn fixture(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/laravel").join(relative)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/fixtures/laravel")
+        .join(relative)
 }
 
 fn app_available() -> bool {
@@ -163,7 +165,12 @@ fn two_users_never_see_each_others_session_through_a_shared_container() {
     // second user is served the first user's session — silently, with a 200.
     let server = Server::start(18181, "2");
 
-    assert!(server.get("alice", "/login/alice").1.contains("logged-in=alice"));
+    assert!(
+        server
+            .get("alice", "/login/alice")
+            .1
+            .contains("logged-in=alice")
+    );
     assert!(server.get("bob", "/login/bob").1.contains("logged-in=bob"));
 
     let mut alice_sessions = HashSet::new();
@@ -194,7 +201,12 @@ fn logging_out_does_not_strand_the_session_in_the_container() {
     }
     let server = Server::start(18182, "1");
 
-    assert!(server.get("carol", "/login/carol").1.contains("logged-in=carol"));
+    assert!(
+        server
+            .get("carol", "/login/carol")
+            .1
+            .contains("logged-in=carol")
+    );
     assert_eq!(field(&server.get("carol", "/whoami").1, "user"), "carol");
 
     server.get("carol", "/logout");

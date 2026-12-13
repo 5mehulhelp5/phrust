@@ -1,8 +1,12 @@
 # Configuration
 
-Everything can be set in a `phrust.toml`, and every setting has a command-line
-flag that overrides it. An unknown key is an error naming the key, not a silent
-no-op — a typo in a security-relevant setting must never look like it worked.
+Configure the server in `phrust.toml`. Command-line flags override corresponding
+file settings. Unknown Phrust configuration keys fail validation. The optional
+[shared cache and session store](shared-store.md) uses a `[store]` table.
+Omit it to keep PHP's existing session backend and disable shared storage.
+See the [section-by-section reference](https://phrust.dev/docs/configuration)
+for all keys, default values and examples, including routed pools and their
+environment variables.
 
 ```bash
 phrust serve --config /etc/phrust.toml
@@ -14,6 +18,8 @@ phrust serve --config /etc/phrust.toml --children 32   # flag wins
 ```toml
 [server]
 listen = "0.0.0.0:8080"
+request_timeout = 60
+shutdown_grace = 30
 
 [php]
 # Serve a document root, or a single handler script. One or the other.
@@ -21,12 +27,18 @@ docroot = "/srv/app/public"
 index   = "index.php"
 # handler = "/srv/app/index.php"
 
-# Run once in the zygote, before any fork. Must not open sockets — see
-# docs/troubleshooting.md.
-boot = "/srv/app/phrust-boot.php"
+# For worker mode, set pool.mode to "worker" and enable this line.
+# worker = "/srv/app/public/phrust-worker.php"
 
-# Newline-separated ini overrides.
-ini = "memory_limit=512M"
+# For fork-per-request only. Boot scripts must leave sockets closed.
+# boot = "/srv/app/phrust-boot.php"
+
+# Optional primary PHP file, relative to phrust.toml.
+# ini_file = "php.ini"
+
+[php.directives]
+memory_limit = "512M"
+"opcache.enable" = true
 
 [routing]
 discover     = true
@@ -34,11 +46,16 @@ static_files = true
 
 [pool]
 children = 16
-mode     = "worker"          # or "fork-per-request"
+mode     = "request-cycle"
+
+# Optional with mode = "worker" and a ZTS build.
+# in_process = true
 
 # Optional. Unset, it follows the model: never recycle under "worker",
 # once under "fork-per-request".
 # requests_per_child = 500
+# Optional soft PHP heap threshold in worker mode.
+# recycle_memory_mib = 256
 ```
 
 Minimal is two lines:
@@ -47,6 +64,94 @@ Minimal is two lines:
 [php]
 docroot = "/srv/app/public"
 ```
+
+## PHP startup configuration
+
+Use `[php.directives]` for named settings, `php.ini_file` to select a main
+PHP configuration file, or both. The existing `php.ini` string continues to
+accept raw PHP INI syntax. All three are optional.
+
+```toml
+[php]
+docroot = "/srv/app/public"
+ini_file = "config/production.ini"
+ini = """
+; Raw INI supports PHP constants and expressions.
+error_reporting = E_ALL & ~E_DEPRECATED
+"""
+
+[php.directives]
+memory_limit = "512M"
+upload_max_filesize = "32M"
+post_max_size = "40M"
+"opcache.enable" = true
+"opcache.memory_consumption" = 256
+"session.gc_maxlifetime" = 7200
+```
+
+**Quote directive names that contain dots.** TOML interprets an unquoted
+`opcache.enable` as a nested table. Put `ini_file`, `ini`, `worker` and
+the other server settings in `[php]` before opening `[php.directives]`.
+
+A relative `ini_file` is resolved from the directory containing `phrust.toml`.
+The command-line flag `--php-ini` takes precedence over that path. Relative
+command-line paths use the directory where you run the command.
+
+```bash
+phrust serve --config /etc/phrust/phrust.toml --php-ini /etc/phrust/staging.ini
+```
+
+Phrust checks the selected file is readable and is a regular file before
+starting workers. PHP loads it as its primary file, so
+`php_ini_loaded_file()` returns its actual path. When no file is specified,
+PHP uses its [usual discovery rules](https://www.php.net/manual/en/configuration.file.php),
+including `PHPRC`.
+
+### Precedence
+
+For ordinary settings, later entries in this list win.
+
+1. PHP loads the main file selected by the flag, TOML or PHP discovery.
+2. PHP reads additional INI files using `PHP_INI_SCAN_DIR` or the scan
+   directory compiled into PHP. Use `php_ini_scanned_files()` to list them.
+3. Phrust applies its embedded defaults, including `display_errors=0`,
+   `log_errors=1`, `max_execution_time=0`, `output_buffering=0`,
+   `implicit_flush=1`, `register_argc_argv=0` and `auto_globals_jit=0`.
+4. PHP parses the raw `ini` string from `[php]`. Use `;` for comments inside it.
+5. The values in `[php.directives]` follow the raw string in key order.
+
+The settings apply to every pool, including route and fallback pools.
+Restart Phrust to pick up changes. These settings are prepared at startup
+and reused across requests. At request time, [`.user.ini`](#userini) and PHP
+code can still change directives that PHP permits at those stages.
+Keep `auto_globals_jit=0` for warm workers so PHP rebuilds request globals.
+
+### Typed values
+
+| TOML value | PHP startup value |
+|---|---|
+| `true` or `false` | `1` or `0` |
+| Integer or finite float | Decimal number |
+| Single-line string | Literal text with quotes, backslashes and dollar signs preserved |
+| Empty string | An explicit empty value |
+
+Use strings for quantities such as `"512M"`. Use the raw `ini` block or an
+external file when you need repeated directives, INI expressions, constants
+or environment expansion. A literal string such as `"off"` stays a string
+in the INI parser. PHP then applies the receiving directive's own rules.
+
+Phrust rejects invalid key syntax, nested tables, arrays, dates, non-finite
+numbers, line breaks and NUL bytes in typed values. During startup Phrust
+also checks the selected primary file, the scanned `.ini` files and the
+combined inline settings with Zend's parser. A syntax error such as
+`precision=)` fails startup even when PHP accepts earlier lines. Scanned
+files are checked directly because PHP can omit invalid files from its
+loaded-file list. Deploy immutable configuration and restart to apply changes.
+
+Syntax validation allows custom keys and extension-specific settings.
+The linked PHP build and its loaded extensions determine which directives exist and what values
+they accept. Check `ini_get('memory_limit')` or another setting in the
+served application to confirm its effective value.
 
 ## `[routing]` — the one worth thinking about
 
@@ -88,8 +193,6 @@ Only consulted when `discover` is on. Turn it off when a CDN or reverse proxy
 already serves assets: a request for a real file then falls through to the
 application instead of being served here, while secondary entry points still
 resolve.
-
-## `[pool]`
 
 ### `[[routing.fallback]]`
 
@@ -174,7 +277,8 @@ answered.
 
 phrust reads `.user.ini` from the document root down to the script's own
 directory, as php-fpm does. A closer file overrides one above it, and a setting
-it does not mention is inherited.
+it does not mention is inherited. The settings take effect before PHP parses
+query strings, form fields and cookies.
 
 Magento ships one in `pub/` setting `memory_limit` and `max_execution_time`.
 Until this existed those were silently ignored, so a store's own limits did not
@@ -189,6 +293,37 @@ phrust re-reads them per request, which is a `stat` and a small read on the hot
 path. Set `user_ini.filename=` (empty) to turn the feature off entirely if that
 cost matters more than the compatibility.
 
+## Request limits
+
+`server.request_timeout` (also `--request-timeout`) defaults to 60 seconds
+and must be positive. The Linux child watchdog measures elapsed time including
+blocked I/O in process-isolated pools. On expiry the kernel kills that child. The master usually returns
+502, and direct mode closes the socket. The zygote replaces the child.
+The server never retries the request. An application may already have committed
+changes. Set this above legitimate request durations including cleanup.
+
+With `pool.in_process = true`, the timeout starts when a PHP thread claims
+the request from the [shared queue](worker-mode.md#in-process-workers).
+The server returns 504 on timeout. A monitor checks the monotonic deadline
+every 10 ms and asks Zend to interrupt the worker. At the next VM interrupt
+point the worker aborts the request and boots a fresh interpreter. A native
+call may block the thread beyond the deadline. If every live thread is
+overdue, `/ready` returns 503. After 30 seconds with all workers overdue the
+server exits with failure. Configure a service manager to restart it. A
+single blocked thread in a healthy pool still reduces capacity. Alert on
+`phrust_pool_overdue`.
+
+The master accepts up to 1,024 concurrent HTTP connections. Request headers
+have 10 seconds, dynamic bodies 30 seconds, and admission to a child 10
+seconds. A stalled upload returns 408. An oversized upload returns 413.
+A full upload budget or expired queue wait returns 503. If the IPC exchange
+itself exceeds the watchdog time plus five seconds, the master returns 504.
+
+PHP input and buffered output each have a 32 MiB limit. Response headers are
+limited to 256 KiB and 1,024 entries. Exceeding an output limit discards the
+response and retires the child. PHP `flush()` cannot stream through this
+buffer. Serve larger downloads as static files, which stream in both modes.
+
 ## Stopping
 
 ```toml
@@ -196,9 +331,10 @@ cost matters more than the compatibility.
 shutdown_grace = 30   # seconds
 ```
 
-On `SIGTERM` or `SIGINT` phrust stops accepting, lets what is already being
-served finish, and then exits. `0` stops immediately and drops whatever was in
-flight.
+On `SIGTERM` or `SIGINT` the master stops accepting, marks readiness false,
+and drains active connections including uploads, pending PHP work and response
+writes. Idle keep-alive connections close. A zero grace period drops work in
+flight. Direct mode always stops immediately.
 
 **The bound is the point.** An unbounded grace period does not end: the process
 releases its listener, drains most of the way, and then waits on a couple of
@@ -229,20 +365,42 @@ Three endpoints on a **separate listener**:
 | | |
 |---|---|
 | `/health` | the master is answering. Liveness, and it claims nothing more. |
-| `/ready` | at least one child can take a request. A saturated pool is still ready — saturated is not broken. |
+| `/ready` | Each pool has a live worker within its deadline and the master is accepting traffic. Saturation alone keeps readiness green. |
 | `/metrics` | Prometheus text format. |
 
-The metric that matters is `phrust_pool_busy` against `phrust_pool_children`.
-Equal means the pool is saturated and requests are **waiting for a child**, and
-nothing else can see that: by the time PHP runs, the waiting is over, so a
-request that queued for four seconds looks instantaneous from inside the
-application. Each pool is labelled, so a fallback or route pool saturating is
-distinguishable from the default one.
+`phrust_pool_live` counts children that have reached the request loop.
+Compare it with configured capacity in `phrust_pool_children`. The supervisor
+stops the service if a required pool has no live child for 120 seconds.
+
+Compare `phrust_pool_busy` against `phrust_pool_children`.
+Equal values mean the pool is saturated. Check `phrust_pool_queued` to see
+whether additional requests are waiting. Each pool is labelled so the
+default, fallback and route pools can be monitored separately.
 
 `phrust_zygote_restarts_total` above zero means the application crashed and was
 replaced. That is worth an alert rather than a dashboard. It is labelled per
 pool like the others, and the unlabelled series is the **sum** across every
 zygote, so an alert on it fires whichever pool's application is crashing.
+
+Startup fails if Phrust cannot bind the configured status address. The
+status listener allows 128 connections and 10 seconds for request headers.
+Keep it on a private interface.
+
+Each new dispatch metric has a `pool` label. Use the actual queue gauge to
+distinguish saturation from waiting requests.
+
+| Metric | What to watch |
+|---|---|
+| `phrust_pool_queued` | Requests waiting for worker pickup or output space |
+| `phrust_pool_overdue` | ZTS workers that crossed a deadline and have yet to finish |
+| `phrust_queue_rejections_total` | Work refused before pickup, including queue timeouts |
+| `phrust_worker_timeouts_total` | HTTP dispatches that reached the response deadline |
+| `phrust_dispatch_seconds` | Histogram from entering the pool through response or failure, including queue time |
+
+Dispatch metrics exclude static files, client uploads, interrupted HTTP
+waits and direct mode. A process killed by the kernel can appear as an
+exchange failure before the master's own deadline. See [store
+metrics](shared-store.md#capacity-and-expiration) for table usage.
 
 ### Why a separate listener rather than a path
 
@@ -261,7 +419,34 @@ answers 503 with healthy replicas behind it.
 A status endpoint that needs credentials is one that ends up scraped with
 credentials in a config file.
 
-## `direct`
+## `[pool]`
+
+### `in_process`
+
+Set `pool.in_process = true` or pass `--in-process` to enable
+[in-process workers](worker-mode.md#in-process-workers). The default is
+`false`. This requires ZTS PHP, `pool.mode = "worker"` and `php.worker`.
+Use one pool. Configuration with `direct`, `preboot`, `php.boot`,
+`pool.route` or nonzero `fallback_children` is rejected.
+
+```toml
+[php]
+docroot = "/srv/app/public"
+worker = "/srv/app/public/phrust-worker.php"
+
+[pool]
+mode = "worker"
+in_process = true
+children = 4
+requests_per_child = 10000
+```
+
+Here `children` counts PHP threads. Each thread recycles its interpreter
+after 10,000 requests without restarting HTTP. Leave `requests_per_child`
+unset for unlimited use. After the HTTP drain the server allows one more
+second for PHP threads to finish shutdown before exiting with an error.
+
+### `direct`
 
 Boolean, default off, worker mode only. Each child binds the listening address
 with `SO_REUSEPORT` and serves its own connections; the master stays alive to
@@ -302,8 +487,7 @@ tolerates being the only thing the process ever runs — which rules out Symfony
 `public/index.php` and Magento's `pub/index.php`. Worth it only when the
 bootstrap is expensive enough to beat that millisecond.
 
-A boot script has no effect in worker mode: PHP's request shutdown frees
-whatever it built. phrust warns rather than silently ignoring it.
+`php.boot` is accepted only with `fork-per-request`. Worker mode requires `php.worker`.
 
 ### `requests_per_child`
 
@@ -312,18 +496,42 @@ have a reason** — it then follows the isolation model:
 
 | `mode` | default | why |
 |---|---|---|
+| `request-cycle` | `0` | PHP shuts down each request |
 | `worker` | `0` — never recycle | matches php-fpm's `pm.max_requests = 0` |
 | `fork-per-request` | `1` | serving exactly one request *is* that model |
 
-Setting it to `1` under `worker` forks a child per request anyway and throws
-away the only thing worker mode is for. Setting it above `1` under
+Setting it to `1` under `worker` rebuilds the application for every request.
+Setting it above `1` under
 `fork-per-request` reuses a warm child, which requires a re-executable entry
 script — almost no framework has one — and phrust warns when you do.
 
 A finite value under `worker` is the useful case: it bounds any leak an
 application has, exactly as `pm.max_requests` does for php-fpm.
 
+### `recycle_memory_mib`
+
+This optional positive integer applies to worker mode, including direct
+and in-process workers. Phrust samples live Zend heap bytes after request
+cleanup. At or above the threshold it sends the response and ends the
+worker loop normally. The request count and heap thresholds operate
+independently. Set this above the measured warm application footprint
+to avoid recycling on every request.
+
+The threshold excludes some native allocations and shared memory. It
+does not limit an executing request. Use PHP's `memory_limit` and an
+operating system memory budget as well.
+
 ### `children`
 
 The concurrency limit: one child serves one request at a time, exactly like a
 static php-fpm pool.
+
+In worker mode with the HTTP master, phrust sizes the Tokio runtime at one
+thread per eight PHP children, rounding up. It counts the main pool, route
+pools and fallback pool together and caps that count at the number of
+available CPUs before rounding. For example, four PHP children use one
+master runtime thread. The PHP processes still run in parallel.
+
+Set `TOKIO_WORKER_THREADS` in the server environment to override the thread
+count. If the master also serves substantial static traffic, benchmark that
+traffic together with PHP requests when choosing the setting.

@@ -48,13 +48,10 @@ pub(crate) fn sockets_opened_between(
         return None;
     }
 
-    let mut report = format!(
-        "the {role} left sockets open, which every forked child would share:\n"
-    );
+    let mut report =
+        format!("the {role} left sockets open, which every forked child would share:\n");
     for (fd, target) in opened {
-        let inode = target
-            .trim_start_matches("socket:[")
-            .trim_end_matches(']');
+        let inode = target.trim_start_matches("socket:[").trim_end_matches(']');
         match describe(inode) {
             Some(peer) => report.push_str(&format!("  fd {fd}: {target} - {peer}\n")),
             None => report.push_str(&format!("  fd {fd}: {target}\n")),
@@ -128,7 +125,10 @@ mod tests {
 
     #[test]
     fn decodes_a_loopback_address() {
-        assert_eq!(hex_address("0100007F:0CEA").as_deref(), Some("127.0.0.1:3306"));
+        assert_eq!(
+            hex_address("0100007F:0CEA").as_deref(),
+            Some("127.0.0.1:3306")
+        );
     }
 
     #[test]
@@ -142,7 +142,10 @@ mod tests {
         let report =
             sockets_opened_between("boot script", &before, &after).expect("a socket was opened");
         assert!(report.contains("fd 5"), "{report}");
-        assert!(!report.contains("fd 4"), "files are not the hazard: {report}");
+        assert!(
+            !report.contains("fd 4"),
+            "files are not the hazard: {report}"
+        );
     }
 
     #[test]

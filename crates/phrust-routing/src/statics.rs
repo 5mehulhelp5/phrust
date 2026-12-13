@@ -45,16 +45,31 @@ mod tests {
 
     #[test]
     fn common_web_assets_get_their_type() {
-        assert_eq!(content_type(&PathBuf::from("a/style.css")), "text/css; charset=utf-8");
-        assert_eq!(content_type(&PathBuf::from("a/app.JS")), "text/javascript; charset=utf-8");
+        assert_eq!(
+            content_type(&PathBuf::from("a/style.css")),
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(
+            content_type(&PathBuf::from("a/app.JS")),
+            "text/javascript; charset=utf-8"
+        );
         assert_eq!(content_type(&PathBuf::from("a/logo.svg")), "image/svg+xml");
     }
 
     #[test]
     fn unknown_types_are_never_guessed_as_html() {
         // Serving an unknown upload as text/html is an XSS vector.
-        assert_eq!(content_type(&PathBuf::from("a/thing.bin")), "application/octet-stream");
-        assert_eq!(content_type(&PathBuf::from("a/noext")), "application/octet-stream");
-        assert_eq!(content_type(&PathBuf::from("a/x.phtml")), "application/octet-stream");
+        assert_eq!(
+            content_type(&PathBuf::from("a/thing.bin")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            content_type(&PathBuf::from("a/noext")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            content_type(&PathBuf::from("a/x.phtml")),
+            "application/octet-stream"
+        );
     }
 }

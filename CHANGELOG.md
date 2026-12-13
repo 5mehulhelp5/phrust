@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc1
 
 ### Added
+- Process-isolated workers and experimental in-process workers for ZTS PHP.
+- Session cleanup, optional shared memory and LMDB stores, and PHP adapters.
+- PHP startup configuration, worker deadlines, recycling and pool metrics.
+- [Server-rendered documentation](https://phrust.dev), Linux x86-64 installer,
+  configuration reference and worker benchmarks with memory and CPU measurements.
 - Dev container (Fedora 44, PHP 8.5 NTS with `php-embedded`, Rust 1.97) and cargo workspace scaffold.
 - `phrust-proto` crate stub with a stable protocol version constant.
 - `phrust-sys`: embeds the PHP engine through a C shim that owns the SAPI struct

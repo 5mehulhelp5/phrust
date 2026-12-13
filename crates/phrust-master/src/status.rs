@@ -18,8 +18,10 @@
 //! with credentials in a config file.
 
 use std::convert::Infallible;
+use std::fmt::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 use http_body_util::Full;
 use hyper::body::Bytes;
@@ -49,15 +51,32 @@ pub struct Status {
 
 /// Serves health and metrics until the process stops.
 pub async fn serve(listen: SocketAddr, status: Status) -> Result<(), crate::MasterError> {
-    let listener = TcpListener::bind(listen).await?;
+    serve_listener(TcpListener::bind(listen).await?, status).await
+}
+
+/// Serve an already bound endpoint so startup can report bind failures.
+pub async fn serve_listener(
+    listener: TcpListener,
+    status: Status,
+) -> Result<(), crate::MasterError> {
+    let listen = listener.local_addr()?;
+    let connections = Arc::new(tokio::sync::Semaphore::new(128));
     tracing::info!(%listen, "status listening");
 
     loop {
+        let permit = connections
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("open semaphore");
         let (stream, _) = listener.accept().await?;
         let status = status.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let service = service_fn(move |request| respond(request, status.clone()));
             if let Err(error) = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(std::time::Duration::from_secs(10))
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
@@ -78,14 +97,14 @@ async fn respond(
         // be able to take a request. A pool with every child busy is still
         // ready — saturated is not broken — but a pool with no children is not.
         "/ready" => {
-            let ready = status.pool.children() > 0;
+            let ready = status.pool.ready() && status.named.iter().all(|(_, pool)| pool.ready());
             if ready {
                 Some(("text/plain; charset=utf-8", "ready\n".to_owned()))
             } else {
                 return Ok(Response::builder()
                     .status(StatusCode::SERVICE_UNAVAILABLE)
                     .header("content-type", "text/plain; charset=utf-8")
-                    .body(Full::new(Bytes::from("no children\n")))
+                    .body(Full::new(Bytes::from("not ready\n")))
                     .expect("response is well formed"));
             }
         }
@@ -116,6 +135,8 @@ fn metrics(status: &Status) -> String {
 
     out.push_str("# HELP phrust_pool_children Children configured in a pool.\n");
     out.push_str("# TYPE phrust_pool_children gauge\n");
+    out.push_str("# HELP phrust_pool_live Children that have entered their request loop.\n");
+    out.push_str("# TYPE phrust_pool_live gauge\n");
     out.push_str(
         "# HELP phrust_pool_busy Children currently serving a request. Equal to \
          children means the pool is saturated and further requests are waiting.\n",
@@ -123,11 +144,91 @@ fn metrics(status: &Status) -> String {
     out.push_str("# TYPE phrust_pool_busy gauge\n");
     out.push_str("# HELP phrust_requests_total Requests dispatched to a pool.\n");
     out.push_str("# TYPE phrust_requests_total counter\n");
-    out.push_str("# HELP phrust_request_failures_total Dispatches that did not produce a response.\n");
+    out.push_str(
+        "# HELP phrust_request_failures_total Dispatches that did not produce a response.\n",
+    );
     out.push_str("# TYPE phrust_request_failures_total counter\n");
 
+    for (metric, kind, description) in [
+        (
+            "pool_queued",
+            "gauge",
+            "Dispatches still waiting for pickup or output space.",
+        ),
+        (
+            "pool_overdue",
+            "gauge",
+            "In-process workers past their execution deadline.",
+        ),
+        (
+            "queue_rejections_total",
+            "counter",
+            "Dispatches rejected before pickup.",
+        ),
+        (
+            "worker_timeouts_total",
+            "counter",
+            "Dispatches that exceeded the response deadline.",
+        ),
+        (
+            "dispatch_seconds",
+            "histogram",
+            "Time from pool entry through reply or failure, including queue time.",
+        ),
+    ] {
+        writeln!(
+            out,
+            "# HELP phrust_{metric} {description}\n# TYPE phrust_{metric} {kind}"
+        )
+        .unwrap();
+    }
     let mut pool_line = |name: &str, pool: &Pool| {
         let name = escape_label(name);
+        let stats = &pool.stats;
+        let label = format!("pool=\"{name}\"");
+        writeln!(
+            out,
+            "phrust_pool_queued{{{label}}} {}",
+            stats.queued.load(Relaxed)
+        )
+        .unwrap();
+        writeln!(out, "phrust_pool_overdue{{{label}}} {}", pool.overdue()).unwrap();
+        writeln!(
+            out,
+            "phrust_queue_rejections_total{{{label}}} {}",
+            stats.busy_errors.load(Relaxed)
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "phrust_worker_timeouts_total{{{label}}} {}",
+            stats.timeouts.load(Relaxed)
+        )
+        .unwrap();
+        let mut count = 0;
+        for (index, bucket) in stats.latency.iter().enumerate() {
+            count += bucket.load(Relaxed);
+            let le = crate::pool::BOUNDS
+                .get(index)
+                .map(|&us| (us as f64 / 1e6).to_string())
+                .unwrap_or_else(|| "+Inf".into());
+            writeln!(
+                out,
+                "phrust_dispatch_seconds_bucket{{{label},le=\"{le}\"}} {count}"
+            )
+            .unwrap();
+        }
+        writeln!(out, "phrust_dispatch_seconds_count{{{label}}} {count}").unwrap();
+        writeln!(
+            out,
+            "phrust_dispatch_seconds_sum{{{label}}} {}",
+            stats.micros.load(Relaxed) as f64 / 1e6
+        )
+        .unwrap();
+        out.push_str(&format!(
+            "phrust_pool_live{{pool=\"{name}\"}} {}\n",
+            pool.live()
+        ));
         out.push_str(&format!(
             "phrust_pool_children{{pool=\"{name}\"}} {}\n",
             pool.children()
@@ -157,6 +258,7 @@ fn metrics(status: &Status) -> String {
         "phrust_pool_children {}\n",
         status.pool.children()
     ));
+    out.push_str(&format!("phrust_pool_live {}\n", status.pool.live()));
     out.push_str(&format!("phrust_pool_busy {}\n", status.pool.busy()));
     out.push_str(&format!(
         "phrust_requests_total {}\n",
@@ -182,6 +284,70 @@ fn metrics(status: &Status) -> String {
     // zygote is the one crashing.
     out.push_str(&format!("phrust_zygote_restarts_total {restarts_total}\n"));
 
+    if let Some(tables) = phrust_store::usage() {
+        for (metric, kind, description) in [
+            (
+                "limit_bytes",
+                "gauge",
+                "Configured memory budget or LMDB map size.",
+            ),
+            (
+                "memory_bytes",
+                "gauge",
+                "Bytes charged against the memory table budget.",
+            ),
+            (
+                "entries",
+                "gauge",
+                "Memory entries including uncollected expired keys.",
+            ),
+            (
+                "evictions_total",
+                "counter",
+                "Cache entries removed by capacity policy.",
+            ),
+            (
+                "lmdb_file_bytes",
+                "gauge",
+                "LMDB data file length including reusable pages.",
+            ),
+            (
+                "grouped_writes_total",
+                "counter",
+                "LMDB writes committed with other writes.",
+            ),
+            (
+                "rejected_sets_total",
+                "counter",
+                "Set operations rejected at capacity.",
+            ),
+        ] {
+            writeln!(
+                out,
+                "# HELP phrust_store_{metric} {description}\n# TYPE phrust_store_{metric} {kind}"
+            )
+            .unwrap();
+            for table in &tables {
+                let value = match metric {
+                    "limit_bytes" => Some(table.limit as u64),
+                    "memory_bytes" => table.memory.map(|v| v.0 as u64),
+                    "entries" => table.memory.map(|v| v.1 as u64),
+                    "evictions_total" => table.memory.map(|v| v.2),
+                    "lmdb_file_bytes" => table.file_bytes,
+                    "grouped_writes_total" => table.grouped,
+                    _ => table.rejected,
+                };
+                if let Some(value) = value {
+                    writeln!(
+                        out,
+                        "phrust_store_{metric}{{table=\"{}\"}} {value}",
+                        table.name
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
     out
 }
 

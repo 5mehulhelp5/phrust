@@ -8,14 +8,17 @@
 #include <main/php_output.h>
 #include <Zend/zend_API.h>
 #include <Zend/zend_stream.h>
+#include <Zend/zend_signal.h>
 #include <Zend/zend_exceptions.h>
 #include <ext/session/php_session.h>
+#include <ext/standard/php_fopen_wrappers.h>
 
 /* Long enough for any real document root; a longer one is not served. */
 #define PHRUST_USER_INI_PATH_MAX 4096
 
 #include <string.h>
 #include <stdlib.h>
+#include "watch.h"
 
 /* ------------------------------------------------------------------------ */
 /* The worker contract                                                       */
@@ -34,7 +37,7 @@
 /* ------------------------------------------------------------------------ */
 
 extern int phrust_rs_worker_next_request(void);
-extern void phrust_rs_worker_finish(void);
+extern int phrust_rs_worker_finish(int failed);
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_phrust_handle_request, 0, 1, _IS_BOOL, 0)
     ZEND_ARG_TYPE_INFO(0, handler, IS_CALLABLE, 0)
@@ -51,6 +54,10 @@ PHP_FUNCTION(phrust_handle_request)
     ZEND_PARSE_PARAMETERS_END();
 
     int next = phrust_rs_worker_next_request();
+    if (next == -2) {
+        /* Failed SAPI activation. Rust has returned and this VM must exit. */
+        zend_bailout();
+    }
     if (next < 0) {
         /* Called outside worker mode. Returning false here would end the
          * script's loop before its first iteration and hand the client a blank
@@ -75,38 +82,15 @@ PHP_FUNCTION(phrust_handle_request)
     fci.param_count = 0;
     fci.params = NULL;
 
-    /* exit() is ordinary PHP, not an error: wp_redirect(), wp_die() and
-     * Symfony's Runtime all end a perfectly good response with it. In worker
-     * mode it must end the *request*, not the worker.
-     *
-     * zend_bailout() longjmps out of the handler's VM frames without unwinding
-     * them, so EG's execute state still points into the abandoned call when
-     * control lands back here. Returning into the worker's `while` loop from
-     * that state took the child down with it — every request booted a fresh
-     * application and worker mode quietly degraded into fork-per-request.
-     *
-     * `zend_try` and not `zend_first_try`, which is the rule for an entry point
-     * called from Rust and exactly wrong here. This is a PHP function: the VM
-     * called it, so EG(bailout) already holds php_execute_script's address.
-     * zend_first_try expands to `EG(bailout)=NULL; zend_try`, so the save that
-     * zend_try makes captures NULL, and zend_end_try restores NULL — the outer
-     * address is destroyed by the first request and never comes back. Any
-     * later bailout that is not inside a nested zend_try then reaches
-     * `if (!EG(bailout))` in _zend_bailout(), prints "Bailed out without a
-     * bailout address!" and calls exit(-1) — running atexit handlers and PHP's
-     * module shutdown inside a forked child, which is precisely what the
-     * zygote uses _exit() everywhere else to prevent.
-     *
-     * The window is not theoretical: phrust_rs_worker_next_request() runs
-     * before this point and builds the superglobals, which is where a request
-     * that exhausts memory_limit bails out.
-     *
-     * NOTE: the catch below contains the bailout so the worker survives, but
-     * it does not repair EG's execute state. See docs/internals/failure-model.md
-     * for what that means and what it does not. */
+    /* A nested guard preserves the worker script's own bailout target.
+     * Returning from the loop after an engine fatal is unsafe, so finish the
+     * buffered response and retire this interpreter after Rust has returned. */
+    volatile int failed = 0;
     zend_try {
         if (zend_call_function(&fci, &fcc) == SUCCESS) {
             zval_ptr_dtor(&retval);
+        } else {
+            failed = 1;
         }
 
         /* PHP 8 does not bail out on exit(); it throws an "unwind exit"
@@ -126,22 +110,40 @@ PHP_FUNCTION(phrust_handle_request)
             OBJ_RELEASE(EG(exception));
             EG(exception) = NULL;
         } else if (EG(exception)) {
-            /* A genuinely uncaught exception. Report it the way PHP would --
-             * this bails out, and the catch below contains it -- so the client
-             * gets the error and the worker survives to serve the next request. */
+            failed = 1;
             zend_exception_error(EG(exception), E_ERROR);
         }
     } zend_catch {
-        /* A fatal. The response, whatever there is of it, is still sent below,
-         * and the loop continues: one bad request must not retire the worker. */
+        failed = 1;
     } zend_end_try();
 
-    phrust_rs_worker_finish();
+    JMP_BUF *outer = EG(bailout);
+    int retire = phrust_rs_worker_finish(failed);
+    if (EG(bailout) != outer) {
+        /* Never resume the VM with a lost or stale target. */
+        _Exit(1);
+    }
+    if (retire < 0) RETURN_FALSE; /* soft heap threshold */
+    if (retire) {
+        zend_bailout();
+    }
     RETURN_TRUE;
 }
 
+#include "store.h"
+
 static const zend_function_entry phrust_functions[] = {
     PHP_FE(phrust_handle_request, arginfo_phrust_handle_request)
+    PHP_FE(phrust_cache_get, arginfo_store_get)
+    PHP_FE(phrust_cache_set, arginfo_store_set)
+    PHP_FE(phrust_cache_delete, arginfo_store_delete)
+    PHP_FE(phrust_cache_increment, arginfo_store_increment)
+    PHP_FE(phrust_cache_touch, arginfo_store_touch)
+    PHP_FE(phrust_cache_clear, arginfo_store_clear)
+    PHP_FE(phrust_session_read, arginfo_store_get)
+    PHP_FE(phrust_session_write, arginfo_store_set)
+    PHP_FE(phrust_session_destroy, arginfo_store_delete)
+    PHP_FE(phrust_session_close, arginfo_store_clear)
     PHP_FE_END
 };
 
@@ -149,15 +151,14 @@ static zend_module_entry phrust_module_entry = {
     STANDARD_MODULE_HEADER,
     "phrust",
     phrust_functions,
-    NULL, NULL, NULL, NULL, NULL,
-    "0.1.0",
+    PHP_MINIT(phrust), NULL, NULL, NULL, NULL,
+    PHRUST_VERSION,
     STANDARD_MODULE_PROPERTIES
 };
 
 /* Implemented in Rust (crates/phrust-sys/src/lib.rs). */
 extern size_t phrust_rs_ub_write(const char *str, size_t len);
 extern void phrust_rs_log_message(const char *message, int syslog_type_int);
-extern void phrust_rs_register_variables(void *track_vars_array);
 extern void phrust_rs_header(const char *line, size_t len);
 extern void phrust_rs_status(int status);
 extern size_t phrust_rs_read_post(char *buffer, size_t count_bytes);
@@ -165,9 +166,8 @@ extern size_t phrust_rs_read_post(char *buffer, size_t count_bytes);
 /* ------------------------------------------------------------------------ */
 /* Request info storage                                                      */
 /*                                                                           */
-/* SG(request_info) holds borrowed `char *`. PHP frees the fields it creates  */
-/* itself (content_type_dup, auth_*), but never these, exactly as the cgi and */
-/* fpm SAPIs assume. So the shim owns them and frees them on the next set.    */
+/* SG(request_info) borrows strings from Rust's thread-local request buffers. */
+/* PHP manages its own fields such as content_type_dup and auth_user.        */
 /* ------------------------------------------------------------------------ */
 
 /* SAPI_API sapi_activate() only creates the request-body stream when
@@ -176,40 +176,33 @@ extern size_t phrust_rs_read_post(char *buffer, size_t count_bytes);
  * request state on the Rust side, so a stable sentinel address is enough. */
 static int phrust_server_context = 0;
 
-static char *ri_method = NULL;
-static char *ri_uri = NULL;
-static char *ri_query = NULL;
-static char *ri_content_type = NULL;
-static char *ri_cookies = NULL;
+static _Thread_local char *ri_cookies;
+static _Thread_local const char *ri_root;
+static _Thread_local const char *ri_script;
+static _Thread_local const char *ri_strings;
+static _Thread_local const phrust_server_var *ri_vars;
+static _Thread_local size_t ri_count;
+static int phrust_pre_request_init(void);
 
-static char *replace(char **slot, const char *value)
+void phrust_set_request_info(char *method, char *request_uri, char *query_string,
+                             char *content_type, size_t content_length, char *cookies,
+                             const char *root, const char *script, const char *strings,
+                             const phrust_server_var *vars, size_t count)
 {
-    free(*slot);
-    *slot = value ? strdup(value) : NULL;
-    return *slot;
-}
-
-void phrust_set_request_info(const char *method,
-                             const char *request_uri,
-                             const char *query_string,
-                             const char *content_type,
-                             size_t content_length,
-                             const char *cookies)
-{
-    SG(request_info).request_method = replace(&ri_method, method);
-    SG(request_info).request_uri = replace(&ri_uri, request_uri);
-    SG(request_info).query_string = replace(&ri_query, query_string);
-    SG(request_info).content_type = replace(&ri_content_type, content_type);
-    SG(request_info).cookie_data = replace(&ri_cookies, cookies);
+    SG(request_info).request_method = method;
+    SG(request_info).request_uri = request_uri;
+    SG(request_info).query_string = query_string;
+    SG(request_info).content_type = content_type;
+    SG(request_info).cookie_data = ri_cookies = cookies;
+    ri_root = root;
+    ri_script = script;
+    ri_strings = strings;
+    ri_vars = vars;
+    ri_count = count;
     SG(request_info).content_length = (zend_long) content_length;
-    SG(request_info).path_translated = ri_uri;
+    SG(request_info).path_translated = request_uri;
     SG(request_info).proto_num = 1001;
     SG(server_context) = &phrust_server_context;
-}
-
-void phrust_register_variable(const char *name, const char *value, void *track_vars_array)
-{
-    php_register_variable((char *) name, (char *) value, (zval *) track_vars_array);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -260,7 +253,30 @@ static size_t sapi_phrust_read_post(char *buffer, size_t count_bytes)
 static void sapi_phrust_register_variables(zval *track_vars_array)
 {
     php_import_environment_variables(track_vars_array);
-    phrust_rs_register_variables((void *) track_vars_array);
+    /* The complete batch is installed before activation. A PHP bailout
+     * during allocation never crosses a Rust callback or a live borrow. */
+    if (!ri_count) {
+        return;
+    }
+    HashTable *table = Z_ARRVAL_P(track_vars_array);
+    zend_hash_extend(table, zend_hash_num_elements(table) + ri_count, 0);
+    for (size_t i = 0; i < ri_count; i++) {
+        const phrust_server_var *var = &ri_vars[i];
+        const char *name = ri_strings + var->name;
+        const char *value = ri_strings + var->value;
+        size_t name_len = var->value - var->name - 1;
+
+        /* Ordinary CGI names can go straight to PHP's interned-key path.
+         * Leave name normalization, nested arrays and numeric keys to PHP. */
+        if (name[0] >= 'A' && name[0] <= 'Z' && !strpbrk(name, " .[")
+                && strcmp(name, "GLOBALS") != 0) {
+            zval entry;
+            ZVAL_STRINGL_FAST(&entry, value, var->value_len);
+            php_register_known_variable(name, name_len, &entry, track_vars_array);
+        } else {
+            php_register_variable_safe(name, value, var->value_len, track_vars_array);
+        }
+    }
 }
 
 static int sapi_phrust_startup(sapi_module_struct *sapi_module)
@@ -293,11 +309,10 @@ static sapi_module_struct phrust_sapi_module = {
     STANDARD_SAPI_MODULE_PROPERTIES
 };
 
-/* Defaults chosen for a long-lived server: no output buffering so ub_write
- * streams, no time limit because the master owns timeouts, plain-text errors
- * because they travel over the wire to the log. */
+/* The child watchdog owns the wall-clock limit, including blocked I/O. */
 static const char PHRUST_INI_DEFAULTS[] =
-    "display_errors=1\n"
+    "display_errors=0\n"
+    "log_errors=1\n"
     "html_errors=0\n"
     "output_buffering=0\n"
     "implicit_flush=1\n"
@@ -311,7 +326,9 @@ static const char PHRUST_INI_DEFAULTS[] =
      * which is what php_hash_environment() is called for. */
     "auto_globals_jit=0\n";
 
-int phrust_php_init(const char *ini_overrides)
+#include "ini_check.h"
+
+int phrust_php_init(const char *ini_overrides, const char *ini_file)
 {
     size_t defaults_len = strlen(PHRUST_INI_DEFAULTS);
     size_t overrides_len = ini_overrides ? strlen(ini_overrides) : 0;
@@ -326,19 +343,87 @@ int phrust_php_init(const char *ini_overrides)
     }
     entries[defaults_len + overrides_len] = '\0';
 
+#ifdef ZTS
+    if (!php_tsrm_startup()) {
+        free(entries);
+        return -1;
+    }
+    zend_signal_startup();
+#endif
+    /* Select the primary file through the SAPI. PHP still processes
+     * PHP_INI_SCAN_DIR, then the overrides. No process environment changes. */
+    if (ini_file) {
+        phrust_sapi_module.php_ini_path_override = strdup(ini_file);
+        if (!phrust_sapi_module.php_ini_path_override) {
+            free(entries);
+            return -1;
+        }
+    }
     sapi_startup(&phrust_sapi_module);
     phrust_sapi_module.ini_entries = entries;
+    phrust_sapi_module.pre_request_init = phrust_pre_request_init;
 
     if (phrust_sapi_module.startup(&phrust_sapi_module) == FAILURE) {
         return -1;
     }
+    if (ini_file && !php_ini_opened_path) {
+        fprintf(stderr, "phrust: PHP could not load php.ini_file '%s'\n", ini_file);
+        return -1;
+    }
+    if (!phrust_check_ini(entries)) {
+        return -1;
+    }
+    const char *handler = zend_ini_string(ZEND_STRL("session.save_handler"), false);
+    if (handler && strcasecmp(handler, "phrust") == 0 && !phrust_store_configured()) {
+        fprintf(stderr, "phrust: session.save_handler=phrust requires [store]\n");
+        return -1;
+    }
+#ifdef ZTS
+    previous_interrupt = zend_interrupt_function;
+    zend_interrupt_function = phrust_interrupt;
+#endif
     return 0;
 }
 
 void phrust_php_shutdown(void)
 {
+#ifdef ZTS
+    if (zend_interrupt_function == phrust_interrupt) zend_interrupt_function = previous_interrupt;
+#endif
     php_module_shutdown();
     sapi_shutdown();
+    free(phrust_sapi_module.php_ini_path_override);
+    free((void *) phrust_sapi_module.ini_entries);
+#ifdef ZTS
+    tsrm_shutdown();
+#endif
+}
+
+size_t phrust_php_heap(void)
+{
+    return zend_memory_usage(false);
+}
+
+int phrust_php_zts(void)
+{
+#ifdef ZTS
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+void phrust_thread_start(void)
+{
+#ifdef ZTS
+    (void) ts_resource(0);
+    phrust_watch_attach();
+#ifdef ZEND_SIGNALS
+    /* PHP normally installs signal handlers at request startup. The
+     * process-wide SIGTERM and SIGINT handlers belong to Tokio here. */
+    SIGG(reset) = 0;
+#endif
+#endif
 }
 
 const char *phrust_php_version(void)
@@ -369,13 +454,30 @@ int phrust_request_startup(void)
     return 0;
 }
 
-void phrust_request_shutdown(void)
+/* Errors that mean the script genuinely failed, as opposed to finishing early.
+ * Both unwind through zend_bailout, so the error state is what separates them. */
+#define PHRUST_FATAL_ERRORS \
+    (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR)
+
+int phrust_request_shutdown(void)
 {
+    /* Shutdown functions and destructors can fail after script execution.
+     * PHP releases the last error strings but retains its numeric type. */
     php_request_shutdown(NULL);
+    return phrust_store_finish() && (PG(last_error_type) & PHRUST_FATAL_ERRORS) == 0;
 }
 
-void phrust_sapi_activate(void)
+static void phrust_sapi_activate(void)
 {
+    PG(last_error_type) = 0;
+    /* ext/filter owns copies of the input arrays for filter_input().
+     * Its input_filter_init overwrites them on every sapi_activate().
+     * Only warm requests skip the module shutdown which releases them. */
+    zend_module_entry *filter = zend_hash_str_find_ptr(
+        &module_registry, "filter", sizeof("filter") - 1);
+    if (filter && filter->request_shutdown_func) {
+        filter->request_shutdown_func(filter->type, filter->module_number);
+    }
     sapi_activate();
 
     /* sapi_activate() reinitialises the header list but leaves the status code
@@ -416,8 +518,66 @@ void phrust_sapi_activate(void)
  * made once at boot, which it is entitled to keep. zend_restore_ini_entry()
  * looks the name up in EG(modified_ini_directives), so anything phrust did not
  * apply is left alone, and a name that is not modified is a harmless no-op. */
-static char **ri_user_ini_names = NULL;
-static size_t ri_user_ini_count = 0;
+static _Thread_local char **ri_user_ini_names;
+static _Thread_local size_t ri_user_ini_count;
+
+#if defined(ZTS) && PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80700
+/* PHP 8.4-8.6 walks registered threads' persistent resources at engine
+ * shutdown. Releasing these at worker retirement closes e.g. persistent
+ * PDO connections before a new application boots on the same thread.
+ * See php-src #13381 and #24428. */
+static void phrust_release_persistent_resources(void)
+{
+    HashTable *resources = &EG(persistent_list);
+    dtor_func_t destroy = resources->pDestructor;
+    volatile int complete = 0;
+    while (!complete) {
+        zend_first_try {
+            zend_hash_graceful_reverse_destroy(resources);
+            complete = 1;
+        } zend_catch {
+            /* Zend unlinks each resource before invoking its destructor.
+             * Continue with the remaining entries if one bails out. */
+        } zend_end_try();
+    }
+    /* Leave a valid empty table for the remaining thread destructors. */
+    zend_hash_init(resources, 8, NULL, destroy, 1);
+}
+#endif
+
+void phrust_thread_reset(void)
+{
+#ifdef ZTS
+    phrust_disarm_deadline();
+#if PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80700
+    phrust_release_persistent_resources();
+#else
+    /* Keep detach semantics on versions without verified resource cleanup. */
+    phrust_watch_detach();
+    ts_free_thread();
+    phrust_thread_start();
+#endif
+    /* php_request_shutdown already restored per-request directives. */
+    for (size_t i = 0; i < ri_user_ini_count; i++) {
+        free(ri_user_ini_names[i]);
+    }
+    free(ri_user_ini_names);
+    ri_user_ini_names = NULL;
+    ri_user_ini_count = 0;
+    ri_cookies = NULL;
+    ri_root = ri_script = ri_strings = NULL;
+    ri_vars = NULL;
+    ri_count = 0;
+#endif
+}
+
+void phrust_thread_stop(void)
+{
+#ifdef ZTS
+    phrust_watch_detach();
+    ts_free_thread();
+#endif
+}
 
 static void phrust_restore_user_ini(void)
 {
@@ -458,7 +618,7 @@ static void phrust_remember_user_ini(HashTable *parsed)
     } ZEND_HASH_FOREACH_END();
 }
 
-void phrust_activate_user_ini(const char *docroot, const char *script_path)
+static void phrust_activate_user_ini(const char *docroot, const char *script_path)
 {
     /* First, and before any early return: a request that reaches a directory
      * with no .user.ini at all must still not inherit the last one's. */
@@ -523,12 +683,122 @@ void phrust_activate_user_ini(const char *docroot, const char *script_path)
     }
 }
 
-void phrust_sapi_deactivate(void)
+/* Runs inside sapi_activate(), before reading POST or populating any
+ * superglobal, both for full request startup and warm SAPI cycles. */
+static int phrust_pre_request_init(void)
 {
-    sapi_deactivate();
+    phrust_activate_user_ini(ri_root, ri_script);
+    return SUCCESS;
 }
 
-void phrust_refresh_superglobals(void)
+/* sapi_deactivate() forgets the request body. Normally PHP's resource
+ * shutdown closes it and its enclosed memory stream or temporary file.
+ * Warm requests skip that shutdown. Close only this request's input and
+ * its backing stream, leaving application-owned php://temp streams alone. */
+static void phrust_release_request_body(void)
+{
+    php_stream *body = SG(request_info).request_body;
+    if (!body) {
+        return;
+    }
+
+    /* A retained php://input wrapper borrows the body without increasing
+     * its refcount. Invalidate those wrappers before freeing the body.
+     * Closing filters can change the resource table, so restart the scan. */
+    const int stream_type = php_file_le_stream();
+    for (;;) {
+        zend_resource *input = NULL;
+        bool registered = false;
+        zval *item;
+        ZEND_HASH_FOREACH_VAL(&EG(regular_list), item) {
+            zend_resource *res = Z_RES_P(item);
+            if (res->type != stream_type || !res->ptr) {
+                continue;
+            }
+            php_stream *stream = res->ptr;
+            if (stream == body && stream->ops == &php_stream_temp_ops) {
+                registered = true;
+            } else if (stream->wrapper == &php_stream_php_wrapper &&
+                       strcmp(stream->ops->label, "Input") == 0) {
+                input = res;
+                break;
+            }
+        } ZEND_HASH_FOREACH_END();
+        if (input) {
+            zend_list_close(input);
+            continue;
+        }
+        SG(request_info).request_body = NULL;
+        if (registered) {
+            php_stream_close(body);
+        }
+        return;
+    }
+}
+
+/* Mirror ext/session's per-request state transitions, without unregistering
+ * a save handler installed by the worker bootstrap. Also runs for the boot
+ * request, and for explicit write_close(), read_and_close and abort(). */
+static void phrust_reset_session(void)
+{
+    if (PS(session_status) == php_session_active) {
+        php_session_flush(!phrust_expired());
+    }
+    if (PS(mod_data) || PS(mod_user_implemented)) {
+        PS(mod)->s_close(&PS(mod_data));
+    }
+    if (!Z_ISUNDEF(PS(http_session_vars))) {
+        zval_ptr_dtor(&PS(http_session_vars));
+        ZVAL_UNDEF(&PS(http_session_vars));
+    }
+    zend_hash_str_del(&EG(symbol_table), ZEND_STRL("_SESSION"));
+    if (PS(id)) {
+        zend_string_release(PS(id));
+        PS(id) = NULL;
+    }
+    if (PS(session_vars)) {
+        zend_string_release(PS(session_vars));
+        PS(session_vars) = NULL;
+    }
+#if PHP_VERSION_ID >= 80300
+    if (PS(session_started_filename)) {
+        zend_string_release(PS(session_started_filename));
+        PS(session_started_filename) = NULL;
+        PS(session_started_lineno) = 0;
+    }
+#endif
+    PS(send_cookie) = false;
+    PS(define_sid) = true;
+    PS(mod_user_is_open) = false;
+    PS(in_save_handler) = false;
+    PS(set_handler) = false;
+}
+
+int phrust_sapi_deactivate(void)
+{
+    volatile int ok = 1;
+    zend_try {
+        /* Boot and code between calls to phrust_handle_request can also
+         * create session state outside a normal response. */
+        if (PS(id) || !Z_ISUNDEF(PS(http_session_vars)) ||
+            PS(session_status) == php_session_active || PS(mod_data) || PS(mod_user_implemented)) {
+            phrust_reset_session();
+        } else {
+            zend_hash_str_del(&EG(symbol_table), ZEND_STRL("_SESSION"));
+        }
+        /* An application destructor may have re-entered ext/session. */
+        if (EG(exception) || PS(session_status) == php_session_active) {
+            ok = 0;
+        }
+        phrust_release_request_body();
+        sapi_deactivate();
+    } zend_catch {
+        ok = 0;
+    } zend_end_try();
+    return ok;
+}
+
+static void phrust_refresh_superglobals(void)
 {
     int i;
 
@@ -573,22 +843,20 @@ int phrust_activate_request(void)
     zend_try {
         phrust_sapi_activate();
         phrust_refresh_superglobals();
+        if (PS(auto_start) && PS(session_status) == php_session_none) {
+            ok = php_session_start() == SUCCESS;
+        }
     } zend_catch {
         ok = 0;
     } zend_end_try();
 
-    return ok;
+    return ok && !(PG(last_error_type) & PHRUST_FATAL_ERRORS);
 }
-
-/* Errors that mean the script genuinely failed, as opposed to finishing early.
- * Both unwind through zend_bailout, so the error state is what separates them. */
-#define PHRUST_FATAL_ERRORS \
-    (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR)
 
 int phrust_execute_file(const char *filename)
 {
     zend_file_handle file_handle;
-    int rc = 0;
+    volatile int rc = 0;
 
     /* Cleared so the check after a bailout sees only this request's errors. */
     PG(last_error_type) = 0;
@@ -618,53 +886,29 @@ int phrust_execute_file(const char *filename)
     return rc;
 }
 
-/* Closes any active session.
- *
- * A reused child never runs PHP's request shutdown, so ext/session's
- * RSHUTDOWN - which is what normally writes the session back and clears
- * PS(session_status) - never fires. Without this, the next request on the same
- * child finds a session already active, ignores its own session id, and is
- * served the PREVIOUS request's session. That is a cross-user data leak, so
- * phrust closes the session itself rather than trusting the application to. */
-static void phrust_close_session(void)
+int phrust_finish_request_output(void)
 {
-    zval function_name, retval;
-
-    /* ext/session may not be loaded at all. */
-    if (zend_hash_str_find_ptr(EG(function_table), "session_write_close",
-                               sizeof("session_write_close") - 1) == NULL) {
-        return;
-    }
-
-    ZVAL_STRING(&function_name, "session_write_close");
-    if (call_user_function(NULL, NULL, &function_name, &retval, 0, NULL) == SUCCESS) {
-        zval_ptr_dtor(&retval);
-    }
-    zval_ptr_dtor(&function_name);
-
-    /* session_write_close() ends the session but leaves PS(id) set, because
-     * clearing it is ext/session's RSHUTDOWN job and RSHUTDOWN never runs on a
-     * reused child. A stale PS(id) makes the next session_start() resume the
-     * PREVIOUS request's session and ignore the incoming cookie entirely.
-     * This is the same release ext/session performs in
-     * php_rshutdown_session_globals(). */
-    if (PS(id) != NULL) {
-        zend_string_release(PS(id));
-        PS(id) = NULL;
-    }
-}
-
-void phrust_finish_request_output(void)
-{
-    zend_first_try {
-        phrust_close_session();
+    volatile int ok = 1;
+    /* Also called inside phrust_handle_request, under php_execute_script. */
+    zend_try {
         /* End output buffers and flush, which is what makes send_headers fire
          * for responses that never wrote a byte. */
         php_output_end_all();
         php_output_flush_all();
+        /* Commit after output handlers, while this request still owns the
+         * response. Do not retain a session lock while waiting for work. */
+        phrust_reset_session();
+        if (EG(exception)) {
+            /* Output handlers may throw without immediately bailing out. */
+            ok = 0;
+            zend_exception_error(EG(exception), E_ERROR);
+        }
         if (!SG(headers_sent)) {
             sapi_send_headers();
         }
     } zend_catch {
+        ok = 0;
     } zend_end_try();
+    if (phrust_disarm_deadline()) ok = 0;
+    return phrust_store_finish() && ok && !(PG(last_error_type) & PHRUST_FATAL_ERRORS);
 }

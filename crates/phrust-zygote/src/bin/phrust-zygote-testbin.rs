@@ -14,6 +14,8 @@ fn main() {
 
     let config = phrust_zygote::ZygoteConfig {
         ini: String::new(),
+        ready_socket: None,
+        request_timeout: 60,
         boot_script: Some(args[2].clone().into()),
         handler_script: args[3].clone().into(),
         direct_listen: None,

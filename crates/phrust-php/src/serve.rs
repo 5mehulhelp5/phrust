@@ -30,19 +30,30 @@ pub struct HttpRequest {
     pub path_info: String,
 }
 
+impl From<&HttpRequest> for HttpRequest {
+    fn from(request: &HttpRequest) -> Self {
+        request.clone()
+    }
+}
+
 /// Translates a header name to its CGI `$_SERVER` key.
 ///
 /// `Content-Type` and `Content-Length` are the two headers CGI exposes without
 /// the `HTTP_` prefix; everything else gets it.
 fn cgi_key(name: &str) -> String {
-    let upper: String = name
-        .chars()
-        .map(|c| if c == '-' { '_' } else { c.to_ascii_uppercase() })
-        .collect();
-    match upper.as_str() {
-        "CONTENT_TYPE" | "CONTENT_LENGTH" => upper,
-        _ => format!("HTTP_{upper}"),
+    let mut key = String::with_capacity(5 + name.len());
+    key.push_str("HTTP_");
+    key.extend(name.chars().map(|c| {
+        if c == '-' {
+            '_'
+        } else {
+            c.to_ascii_uppercase()
+        }
+    }));
+    if matches!(&key[5..], "CONTENT_TYPE" | "CONTENT_LENGTH") {
+        key.drain(..5);
     }
+    key
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -57,7 +68,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 pub struct Served {
     /// Status, headers and body to send to the client.
     pub parts: ResponseParts,
-    /// Whether PHP bailed out — a fatal error, or `exit()`.
+    /// Whether the child must be retired after this response.
     ///
     /// The shim contains the bailout, but the engine's state afterwards is not
     /// trustworthy, so the child serves this response and then exits rather
@@ -71,26 +82,22 @@ pub struct Served {
 /// request. `end` decides whether PHP's shutdown sequence runs — see
 /// [`RequestEnd`].
 pub fn serve(
-    request: &HttpRequest,
+    request: impl Into<HttpRequest>,
     script: &Path,
     end: RequestEnd,
 ) -> Result<Served, PhpError> {
-    let (info, script_path) = build(request, script)?;
+    let (info, script_path) = build(request.into(), script)?;
 
-    phrust_sys::begin_request(&info)?;
-    let executed = phrust_sys::execute_file(&script_path);
-    // Finish the request even when the script failed: PHP has written its error
-    // message to the output buffer and the client should receive it, and on a
-    // final request shutdown must still run.
+    info.begin()?;
+    let executed = phrust_sys::execute_file(script_path);
     let mut parts = phrust_sys::finish_request(end);
-
-    let php_failed = executed.is_err();
-    if php_failed && parts.status < 400 {
-        // PHP sets 500 itself when it reports a fatal, so this is only a
-        // backstop for the paths where it did not get that far.
-        parts.status = 500;
+    if executed.is_err() {
+        parts.mark_failed();
     }
-    Ok(Served { parts, php_failed })
+    Ok(Served {
+        php_failed: parts.failed,
+        parts,
+    })
 }
 
 /// Serves one request through a complete PHP request cycle, as php-fpm does.
@@ -99,38 +106,31 @@ pub fn serve(
 /// userland created is destroyed afterwards, so an application that assumes one
 /// request per process works unchanged — which is what makes long-lived workers
 /// usable with Magento and Symfony.
-pub fn serve_isolated(request: &HttpRequest, script: &Path) -> Result<Served, PhpError> {
-    let (info, script_path) = build(request, script)?;
+pub fn serve_isolated(request: impl Into<HttpRequest>, script: &Path) -> Result<Served, PhpError> {
+    let (info, script_path) = build(request.into(), script)?;
 
-    // A PHP fatal comes back as a complete response: the error output is in
-    // the body and PHP has set 500. This used to substitute an empty body for
-    // it, which turned every application error into a blank 500 page.
-    let mut parts = phrust_sys::serve_isolated(&info, &script_path)?;
-    if parts.status == 0 {
-        parts.status = 500;
-    }
+    let parts = info.serve_isolated(script_path)?;
     Ok(Served {
+        php_failed: parts.failed,
         parts,
-        // The request cycle already reset everything, so the child is clean.
-        php_failed: false,
     })
 }
 
-/// Builds the PHP-facing request info and resolved script path.
+/// Builds worker request info while preserving the original HTTP request.
 pub fn request_info(request: &HttpRequest, script: &Path) -> Result<RequestInfo, PhpError> {
-    build(request, script).map(|(mut info, _)| {
-        // The only way a worker script can tell which mode it is running under.
-        //
-        // `function_exists('phrust_handle_request')` cannot answer it: the
-        // function is registered by the extension in every mode. FrankenPHP has
-        // the identical trap with `frankenphp_handle_request()`, and the
-        // applications that care about it — a resident Magento worker, say —
-        // refuse to boot at all rather than run in the wrong one. They need
-        // something to refuse on.
+    request.clone().into_request_info(script)
+}
+
+impl HttpRequest {
+    /// Move the request body and header values into a worker request.
+    pub fn into_request_info(self, script: &Path) -> Result<RequestInfo, PhpError> {
+        let (mut info, _) = build(self, script)?;
+        // The extension registers phrust_handle_request in every mode.
+        // Applications detect worker mode through this marker instead.
         info.server_vars
             .push(("PHRUST_WORKER".to_owned(), "1".to_owned()));
-        info
-    })
+        Ok(info)
+    }
 }
 
 /// The `$_SERVER` entries the non-worker path produces, for tests.
@@ -142,10 +142,10 @@ fn serve_vars_for_test(
     request: &HttpRequest,
     script: &Path,
 ) -> Result<Vec<(String, String)>, PhpError> {
-    build(request, script).map(|(info, _)| info.server_vars)
+    build(request.clone(), script).map(|(info, _)| info.server_vars)
 }
 
-fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), PhpError> {
+fn build(request: HttpRequest, script: &Path) -> Result<(RequestInfo, &str), PhpError> {
     let script_path = script
         .to_str()
         .ok_or_else(|| PhpError::Path(script.display().to_string()))?;
@@ -155,7 +155,7 @@ fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), 
             .map(|name| format!("/{}", name.to_string_lossy()))
             .unwrap_or_else(|| "/index.php".to_owned())
     } else {
-        request.script_name.clone()
+        request.script_name
     };
     // The document root is the script's path with its SCRIPT_NAME suffix
     // removed — not the script's own directory, which is what this used to
@@ -187,16 +187,18 @@ fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), 
         _ => (host, "80"),
     };
 
-    let mut server_vars = vec![
+    // Reserve room for the fixed CGI entries, PATH_INFO, the worker flag
+    // and all headers without growing the array during construction.
+    let mut server_vars = Vec::with_capacity(15 + request.headers.len());
+    let mut php_self = String::with_capacity(script_name.len() + request.path_info.len());
+    php_self.push_str(&script_name);
+    php_self.push_str(&request.path_info);
+    server_vars.extend([
         ("REQUEST_METHOD".to_owned(), request.method.clone()),
         ("REQUEST_URI".to_owned(), request_uri),
         ("QUERY_STRING".to_owned(), request.query.clone()),
-        ("SCRIPT_NAME".to_owned(), script_name.clone()),
-        // PHP_SELF is SCRIPT_NAME plus PATH_INFO, which is what routers read.
-        (
-            "PHP_SELF".to_owned(),
-            format!("{script_name}{}", request.path_info),
-        ),
+        ("SCRIPT_NAME".to_owned(), script_name),
+        ("PHP_SELF".to_owned(), php_self),
         ("SCRIPT_FILENAME".to_owned(), script_path.to_owned()),
         ("DOCUMENT_ROOT".to_owned(), document_root),
         ("SERVER_PROTOCOL".to_owned(), "HTTP/1.1".to_owned()),
@@ -206,27 +208,29 @@ fn build(request: &HttpRequest, script: &Path) -> Result<(RequestInfo, String), 
         ),
         ("SERVER_NAME".to_owned(), server_name.to_owned()),
         ("SERVER_PORT".to_owned(), server_port.to_owned()),
-        ("REMOTE_ADDR".to_owned(), request.remote_addr.clone()),
+        ("REMOTE_ADDR".to_owned(), request.remote_addr),
         ("GATEWAY_INTERFACE".to_owned(), "CGI/1.1".to_owned()),
-    ];
+    ]);
     if !request.path_info.is_empty() {
-        server_vars.push(("PATH_INFO".to_owned(), request.path_info.clone()));
+        server_vars.push(("PATH_INFO".to_owned(), request.path_info));
     }
-    for (name, value) in &request.headers {
-        server_vars.push((cgi_key(name), value.clone()));
+    let content_type = header(&request.headers, "content-type").map(str::to_owned);
+    let cookies = header(&request.headers, "cookie").map(str::to_owned);
+    for (name, value) in request.headers {
+        server_vars.push((cgi_key(&name), value));
     }
 
     Ok((
         RequestInfo {
-            method: request.method.clone(),
-            uri: request.uri.clone(),
-            query: request.query.clone(),
-            content_type: header(&request.headers, "content-type").map(str::to_owned),
-            cookies: header(&request.headers, "cookie").map(str::to_owned),
+            method: request.method,
+            uri: request.uri,
+            query: request.query,
+            content_type,
+            cookies,
             server_vars,
-            body: request.body.clone(),
+            body: request.body,
         },
-        script_path.to_owned(),
+        script_path,
     ))
 }
 
@@ -272,6 +276,36 @@ mod tests {
         // the marker means nothing.
         let vars = serve_vars_for_test(&request(), Path::new("/srv/app/index.php")).expect("built");
         assert_eq!(var(&vars, "PHRUST_WORKER"), None);
+    }
+
+    #[test]
+    fn worker_moves_body_and_header_values_and_preserves_cgi_fields() {
+        let mut req = request();
+        req.uri = "/orders".into();
+        req.query = "p=1".into();
+        req.script_name = "/sub/index.php".into();
+        req.path_info = "/orders".into();
+        req.body = vec![0, 255, 1];
+        req.headers = vec![
+            ("Host".into(), "example.test:8090".into()),
+            ("X-Label".into(), "abc".into()),
+            ("cookie".into(), "id=first".into()),
+            ("Cookie".into(), "id=second".into()),
+        ];
+        let body = req.body.as_ptr();
+        let label = req.headers[1].1.as_ptr();
+        let info = req
+            .into_request_info(Path::new("/srv/app/sub/index.php"))
+            .unwrap();
+        assert_eq!(body, info.body.as_ptr());
+        let vars = &info.server_vars;
+        assert_eq!(label, var(vars, "HTTP_X_LABEL").unwrap().as_ptr());
+        assert_eq!(var(vars, "DOCUMENT_ROOT"), Some("/srv/app"));
+        assert_eq!(var(vars, "PHP_SELF"), Some("/sub/index.php/orders"));
+        assert_eq!(var(vars, "REQUEST_URI"), Some("/orders?p=1"));
+        assert_eq!(var(vars, "SERVER_PORT"), Some("8090"));
+        assert_eq!(info.cookies.as_deref(), Some("id=first"));
+        assert_eq!(vars.iter().filter(|(k, _)| k == "HTTP_COOKIE").count(), 2);
     }
 
     #[test]

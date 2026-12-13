@@ -1,0 +1,178 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__.'/ui.php';
+require_once __DIR__.'/guides.php';
+
+// Label, unit, decimal places and chart caption. Keep the CSV keys stable.
+const METRICS = [
+    'rps' => ['Throughput', 'req/s', 0, 'Higher is better'],
+    'p50_ms' => ['p50', 'ms', 3, 'Median latency · Lower is better'],
+    'p95_ms' => ['p95', 'ms', 3, '95th percentile latency · Lower is better'],
+    'p99_ms' => ['p99', 'ms', 3, '99th percentile latency · Lower is better'],
+    'pss_mib' => ['Memory', 'MiB', 1, 'Server PSS after each run · Lower is better'],
+    'cycles_per_request' => ['CPU cycles', 'cycles/req', 0, 'Hardware cycles per request · Lower is better'],
+    'cpu_us' => ['CPU time', 'µs/req', 1, 'Server CPU time per request · Lower is better'],
+];
+
+function report(): array
+{
+    static $data;
+    return $data ??= json_decode(file_get_contents(ROOT.'/data/benchmarks.json'), true, flags: JSON_THROW_ON_ERROR);
+}
+
+function asText(string $text, string $mime = 'text/plain'): void
+{
+    header("Content-Type: $mime; charset=utf-8");
+    echo $text;
+}
+
+function exportCsv(array $report): void
+{
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="phrust-worker-runs.csv"');
+    $file = fopen('php://output', 'w');
+    fputcsv($file, ['framework','path','server','php','workers','connections','seconds','round','requests',...array_keys(METRICS),'cycles'], escape:'');
+    foreach ($report['routes'] as $route) {
+        foreach ($route['servers'] as $server=>$series) {
+            foreach ($series['runs'] as $run) {
+                // Normal PHP float-to-string conversion rounds to ini.precision.
+                // Keep the CSV numeric values identical to the JSON samples.
+                $metrics = array_map(fn($key) => json_encode($run[$key], JSON_THROW_ON_ERROR), array_keys(METRICS));
+                fputcsv($file, [$route['framework'], $route['path'], $server, $report['php'],
+                    $report['workers'], $report['connections'], $report['seconds'],
+                    $run['round'], $run['requests'], ...$metrics, $run['cycles']], escape:'');
+            }
+        }
+    }
+    fclose($file);
+}
+
+function results(array $guides, string $query): array
+{
+    $index = ['/benchmarks'=>['title'=>'Benchmarks', 'lead'=>'Throughput, latency, memory, CPU cycles, FrankenPHP comparison and raw data.']] + $guides;
+    $matches = [];
+    foreach ($index as $url=>$guide) {
+        $text = isset($guides[$url]) ? markdown($guide) : implode(' ', $guide);
+        if ($query === '' || stripos($text, $query) !== false) {
+            $matches[] = ['url'=>$url, 'title'=>$guide['title'], 'summary'=>$guide['lead']];
+        }
+    }
+    return $matches;
+}
+
+// Prefer HTML for browsers and generic HTTP clients. A reader can also
+// explicitly request Markdown at the same URL as the human-readable guide.
+function wantsMarkdown(string $accept): bool
+{
+    $weights = [];
+    foreach (explode(',', strtolower($accept)) as $part) {
+        $params = array_map('trim', explode(';', $part));
+        $type = array_shift($params);
+        $weight = 1.0;
+        foreach ($params as $param) {
+            if (str_starts_with($param, 'q=')) {
+                $weight = (float)substr($param, 2);
+            }
+        }
+        $weights[$type] = $weight;
+    }
+    return ($weights['text/markdown'] ?? 0) > ($weights['text/html'] ?? 0);
+}
+
+function respond(): void
+{
+    $path = rawurldecode(explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0]);
+    $path = rtrim($path, '/') ?: '/';
+    $guides = guides();
+    $report = report();
+    $framework = ($_GET['framework'] ?? '') === 'laravel' ? 'laravel' : 'symfony';
+    $metricParam = $_GET['metric'] ?? '';
+    $metric = $path === '/benchmarks' && is_string($metricParam) && isset(METRICS[$metricParam]) ? $metricParam : 'rps';
+    $setup = in_array($_GET['setup'] ?? '', ['cli', 'docker'], true) ? $_GET['setup'] : 'install';
+    $alternate = '/llms.txt';
+    $query = is_string($_GET['q'] ?? null) ? trim($_GET['q']) : '';
+
+    header('X-Content-Type-Options: nosniff');
+    header('Content-Type: text/html; charset=utf-8');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('Link: </llms.txt>; rel="help"; type="text/plain"');
+    if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
+        header('Allow: GET, HEAD');
+        http_response_code(405);
+        asText("Method not allowed\n");
+        return;
+    }
+    switch ($path) {
+        case '/llms.txt':
+        case '/llms-full.txt':
+            asText(agentIndex($guides, $path === '/llms-full.txt'));
+            return;
+        case '/benchmarks.json':
+            asText(file_get_contents(ROOT.'/data/benchmarks.json'), 'application/json');
+            return;
+        case '/benchmarks.csv':
+            exportCsv($report);
+            return;
+        case '/benchmarks.md':
+            asText(benchmarkMarkdown($report), 'text/markdown');
+            return;
+        case '/search.json':
+            asText(json_encode(results($guides, $query), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 'application/json');
+            return;
+        case '/robots.txt':
+            asText("User-agent: *\nAllow: /\nSitemap: ".ORIGIN."/sitemap.xml\n");
+            return;
+        case '/sitemap.xml':
+            $xml = '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
+            foreach (['/', '/benchmarks', ...array_keys($guides)] as $url) {
+                $xml .= '<url><loc>'.ORIGIN.h($url).'</loc></url>';
+            }
+            asText($xml.'</urlset>', 'application/xml');
+            return;
+        case '/':
+            $title = 'Phrust — The PHP server built in Rust';
+            $description = 'Run PHP applications with a Rust HTTP server and embedded PHP. Compare worker benchmarks, start a project and test your configuration.';
+            $view = 'home';
+            break;
+        case '/benchmarks':
+            $title = 'PHP worker benchmarks · Phrust';
+            $description = 'Compare throughput, latency, memory and CPU cycles for Phrust and FrankenPHP on Symfony and Laravel. Download all 20 runs.';
+            $alternate = '/benchmarks.md';
+            $view = 'benchmarks';
+            break;
+        case '/search':
+            $title = 'Search · Phrust';
+            $description = 'Search Phrust documentation, tests and benchmarks.';
+            $matches = results($guides, $query);
+            $view = 'search';
+            header('X-Robots-Tag: noindex');
+            break;
+        default:
+            if (str_ends_with($path, '.md') && isset($guides[substr($path, 0, -3)])) {
+                asText(markdown($guides[substr($path, 0, -3)]), 'text/markdown');
+                return;
+            }
+            if (isset($guides[$path])) {
+                $guide = $guides[$path];
+                $title = $guide['title'].' · Phrust';
+                $description = $guide['lead'];
+                $alternate = $path.'.md';
+                $view = in_array($path, ['/compare', '/about'], true) ? 'feature' : 'guide';
+            } else {
+                http_response_code(404);
+                $title = 'Page not found · Phrust';
+                $description = 'Find the Phrust documentation or return to the homepage.';
+                $view = 'missing';
+            }
+    }
+    if ($alternate !== '/llms.txt') {
+        header('Link: <'.$alternate.'>; rel="alternate"; type="text/markdown"', false);
+        header('Vary: Accept');
+        if (wantsMarkdown($_SERVER['HTTP_ACCEPT'] ?? '')) {
+            asText(isset($guide) ? markdown($guide) : benchmarkMarkdown($report), 'text/markdown');
+            return;
+        }
+    }
+    require ROOT.'/views/layout.php';
+}

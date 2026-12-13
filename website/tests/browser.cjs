@@ -1,0 +1,131 @@
+const { chromium } = require('playwright'),
+    assert = require('node:assert/strict');
+(async () => {
+    const browser = await chromium.launch();
+    const targets = process.argv.slice(2);
+    for (const base of targets.length ? targets : ['http://127.0.0.1:8197']) {
+        const context = await browser.newContext({
+            permissions: ['clipboard-read', 'clipboard-write'],
+        });
+        const page = await context.newPage();
+        const { routes } = await (await context.request.get(base + '/benchmarks.json')).json();
+        const median = (app, key, digits = 0) => routes[app].servers.Phrust.median[key]
+            .toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+        page.setDefaultTimeout(3800);
+        let errors = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.goto(base);
+        const click = async (selector) => page.locator(selector).first().click();
+        const text = async (selector) => page.locator(selector).first().innerText();
+        await click('.quickstart .copy');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+            'curl -fsSL https://phrust.dev/install.sh | sh');
+        await click('[data-setup="cli"]');
+        await click('.quickstart [data-example="cli"] .copy');
+        assert.equal(
+            await page.evaluate(() => navigator.clipboard.readText()),
+            'phrust init .\nphrust serve --config phrust.toml',
+        );
+        await click('[data-setup="docker"]');
+        await click('[data-framework="laravel"]');
+        assert((await text('.chart')).includes(median('laravel', 'rps')));
+        assert((await text('.chart')).includes(median('laravel', 'cycles_per_request')));
+        assert.match(await text('.quickstart'), /docker run/);
+        await click('.bench-preview .inline-link');
+        assert.match(page.url(), /benchmarks\?framework=laravel/);
+        await click('[data-metric="p95_ms"]');
+        assert((await text('.chart')).includes(median('laravel', 'p95_ms', 3)));
+        await click('[data-framework="symfony"]');
+        assert((await text('.chart')).includes(median('symfony', 'p95_ms', 3)));
+        await page.goBack();
+        assert((await text('.chart')).includes(median('laravel', 'p95_ms', 3)));
+        assert.match(await text('#rounds'), /Laravel 13/);
+        await page.reload();
+        assert((await text('.chart')).includes(median('laravel', 'p95_ms', 3)));
+        for (const [metric, digits, caption] of [
+            ['cycles_per_request', 0, 'Hardware cycles'], ['pss_mib', 1, 'PSS'], ['cpu_us', 1, 'CPU time'],
+        ]) {
+            await click('[data-metric="' + metric + '"]');
+            assert((await text('.chart')).includes(median('laravel', metric, digits)));
+            assert((await text('#direction')).includes(caption));
+        }
+        await click('.theme-toggle');
+        await page.keyboard.press('Control+k');
+        await page.locator('dialog input').fill('phrust_cache_increment');
+        await page.locator('dialog a:first-child[href="/docs/storage"]').waitFor();
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        await page.waitForURL(base + '/docs/storage');
+        assert.equal(await page.getAttribute('html', 'data-theme'), 'dark');
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.reload();
+        await click('.mobile-menu');
+        await click('#navigation a[href="/agents"]');
+        await click('.resources .copy');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), base + '/llms.txt');
+        await click('summary');
+        await click('.guide-index a[href="/testing"]');
+        await page.locator('h1:has-text("Testing Phrust")').waitFor();
+        await click('.search-open');
+        await page.keyboard.press('Escape');
+        assert(!(await page.locator('dialog').isVisible()));
+        await click('.mobile-menu');
+        await click('#navigation a[href="/compare"]');
+        assert.match(await text('h1'), /Phrust vs FrankenPHP/);
+        assert.equal(await page.locator('.worker .running:visible').count(), 4);
+        await page.check('#crash');
+        assert.equal(await page.locator('.separate .running:visible').count(), 1);
+        assert.equal(await page.locator('.shared .stopped:visible').count(), 2);
+        await page.uncheck('#crash');
+        assert.equal(await page.locator('.worker .running:visible').count(), 4);
+        await click('footer a[href="/about"]');
+        assert.match(await text('h1'), /Jakub Winkler/);
+        assert(await page.locator('.portrait img').first().evaluate(async (img) => {
+            await img.decode();
+            return img.naturalWidth > 0;
+        }));
+        for (const path of ['/about', '/', '/docs/configuration', '/benchmarks?metric=cycles_per_request']) {
+            await page.goto(base + path);
+            await page.evaluate(() => document.fonts.ready);
+            for (const width of [320, 390, 741, 901, 980, 1111, 1400]) {
+                await page.setViewportSize({ width, height: 900 });
+                assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), [path, width].join(' '));
+            }
+        }
+        assert.equal(errors.length, 0, errors.join(','));
+        await context.close();
+        const nojs = await browser.newPage({
+            javaScriptEnabled: false,
+            viewport: { width: 375, height: 720 },
+        });
+        nojs.setDefaultTimeout(3000);
+        await nojs.goto(base);
+        await nojs.click('[data-framework="laravel"]');
+        await nojs.click('[data-setup="docker"]');
+        assert((await nojs.locator('.chart').innerText()).includes(median('laravel', 'rps')));
+        assert.match(await nojs.locator('.quickstart').innerText(), /docker run/);
+        await nojs.click('#navigation a[href="/benchmarks"]');
+        await nojs.click('[data-metric="p99_ms"]');
+        assert((await nojs.locator('.chart').innerText()).includes(median('symfony', 'p99_ms', 3)));
+        await nojs.click('[data-metric="cycles_per_request"]');
+        assert((await nojs.locator('.chart').innerText()).includes(median('symfony', 'cycles_per_request')));
+        await nojs.click('#navigation a[href="/docs"]');
+        await nojs.click('.guide-index a[href="/docs/workers"]');
+        assert.match(await nojs.locator('h1').innerText(), /Worker mode/);
+        await nojs.click('a[href="/compare#test"]');
+        assert.match(await nojs.locator('#test').innerText(), /1 → 1 → 2/);
+        await nojs.check('#crash');
+        assert.equal(await nojs.locator('.shared .running:visible').count(), 0);
+        await nojs.click('#navigation a[href="/about"]');
+        assert.match(await nojs.locator('h1').innerText(), /Jakub Winkler/);
+        await nojs.close();
+        console.log(
+            'Browser navigation, clipboard, chart controls, back, keyboard search, mobile theme and JS-disabled mode passed for',
+            base,
+        );
+    }
+    await browser.close();
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});

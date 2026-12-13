@@ -1,0 +1,166 @@
+"""Verify the running site over HTTP. Uses only Python's standard library."""
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from html.parser import HTMLParser
+import io
+import json
+import re
+from statistics import median
+import sys
+import tomllib
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import Request, urlopen
+from xml.etree import ElementTree
+
+BASE = (sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8197').rstrip('/')
+ORIGIN = 'https://phrust.dev'
+
+
+def get(path, mime='text/html', status=200, accept="*/*"):
+    try:
+        response = urlopen(Request(BASE + path, headers={'Accept': accept}), timeout=6)
+    except HTTPError as error:
+        response = error
+    with response:
+        assert response.status == status, (path, response.status)
+        if mime:
+            assert response.headers.get_content_type() == mime, (path, response.headers)
+        data = response.read()
+        assert data, path
+        return data
+
+
+class Page(HTMLParser):
+    def __init__(self, path):
+        super().__init__()
+        self.links, self.ids, self.assets = [], set(), set()
+        self.body = get(path).decode()
+        self.feed(self.body)
+        assert '<h1>' in self.body and '</html>' in self.body, path
+
+    def handle_starttag(self, tag, attrs):
+        info = dict(attrs)
+        if 'id' in info:
+            assert info['id'] not in self.ids
+            self.ids.add(info['id'])
+        if tag == 'a' and 'href' in info:
+            self.links.append(info['href'])
+        if tag in ('img', 'script') and 'src' in info:
+            self.assets.add(info['src'])
+        if tag == 'link' and info.get('rel') in ('stylesheet', 'preload', 'icon'):
+            self.assets.add(info['href'])
+
+
+def check_pages():
+    sitemap = ElementTree.fromstring(get('/sitemap.xml', 'application/xml'))
+    locations = [item.text for item in sitemap.findall('.//{*}loc')]
+    assert all(url.startswith(ORIGIN + '/') for url in locations)
+    urls = [urlsplit(url).path for url in locations]
+    pages = {url: Page(url) for url in [*urls, '/search']}
+    assert {'/', '/docs', '/benchmarks', '/testing', '/agents', '/about', '/compare'} <= pages.keys()
+    assert {'/about', '/compare'} <= set(pages['/'].links)
+    assert '/compare' in pages['/benchmarks'].links
+    assert '/assets/jakub-winkler.jpg' in pages['/about'].assets
+    assert 'https://github.com/jakwinkler' in pages['/about'].links
+    for query, route in [('Jakub', '/about'), ('session%20isolation', '/compare')]:
+        hits = json.loads(get('/search.json?q=' + query, 'application/json'))
+        assert any(hit['url'] == route for hit in hits)
+    index, full = get('/llms.txt', 'text/plain'), get('/llms-full.txt', 'text/plain')
+    for endpoint in ['/llms.txt', '/benchmarks.json']:
+        assert 'Read ' + ORIGIN + endpoint in pages['/agents'].body
+    for url in urls:
+        assert f'rel="canonical" href="{ORIGIN}{url}"' in pages[url].body
+        if url == '/':
+            continue
+        md = url + '.md'
+        assert (ORIGIN + md + ')').encode() in index, md
+        content = get(md, 'text/markdown')
+        assert get(url, 'text/markdown', accept='text/markdown') == content, url
+        assert get(url, accept='text/markdown;q=0, text/html').startswith(b'<!doctype html>'), url
+        assert content.startswith(b'# ') and content in full, md
+    assets = set()
+    for path, page in pages.items():
+        assets.update(page.assets)
+        for link in page.links:
+            target = urlsplit(urljoin(ORIGIN + path, link))
+            if target.hostname != urlsplit(ORIGIN).hostname:
+                continue
+            if target.path not in pages:
+                get(target.path, None)
+            elif target.fragment:
+                assert target.fragment in pages[target.path].ids, (path, link)
+    for url in assets | {'/assets/fonts/geist-mono.woff2'}:
+        assert url.startswith('/assets/')
+        get(url, {'.svg': 'image/svg+xml', '.css': 'text/css', '.js': 'text/javascript',
+                  '.woff2': 'font/woff2', '.jpg': 'image/jpeg'}['.' + urlsplit(url).path.split('.')[-1]])
+    assert f'Sitemap: {ORIGIN}/sitemap.xml'.encode() in get('/robots.txt', 'text/plain')
+    assert get('/not-a-page', status=404)
+    assert 'docker run' in Page('/?setup=docker').body
+    assert b'worker.php' in get('/docs/workers.md', 'text/markdown')
+    config = get('/docs/configuration.md', 'text/markdown').decode()
+    for table in ('[server]', '[php]', '[php.directives]', '[routing]', '[[routing.fallback]]',
+                  '[pool]', '[[pool.route]]', '[pool.route.env]', '[store]'):
+        assert '## ' + table + ' ' in config, table
+    examples = [tomllib.loads(code) for code in re.findall(r'```toml\n(.*?)\n```', config, re.S)]
+    assert examples[0]['pool']['mode'] == 'request-cycle'
+    assert examples[0]['php']['directives']['memory_limit'] == '256M'
+    assert any('store' in example for example in examples)
+    assert '1.0.0-rc1' in pages['/'].body
+    assert b"version='1.0.0-rc1'" in get('/install.sh', None)
+    assert any(hit['url'] == '/docs/storage' for hit in json.loads(get('/search.json?q=LMDB', 'application/json')))
+    print(f'{len(pages)} pages, Markdown, site navigation, search and assets passed')
+
+
+def check_data():
+    report = json.loads(get('/benchmarks.json', 'application/json'))
+    rows = list(csv.DictReader(io.StringIO(get('/benchmarks.csv', 'text/csv').decode())))
+    assert len(rows) == 20
+    comparison = get('/compare.md', 'text/markdown').decode()
+    assert '| Decision | Phrust | FrankenPHP |' in comparison
+    assert '1 → 1 → 2' in comparison and 'session_start()' in comparison
+    html = get('/compare').decode()
+    for app, route in report['routes'].items():
+        for name, result in route['servers'].items():
+            matches = [r for r in rows if r['framework'] == route['framework'] and r['server'] == name]
+            assert len(matches) == len(result['runs']) == report['samples']
+            value = f"{result['median']['rps']:,.0f} req/s"
+            assert value in comparison and value in html, (app, name)
+            for row, run in zip(matches, result['runs']):
+                assert int(row['cycles']) == run['cycles'] > 0
+                assert run['cycles'] / run['requests'] == run['cycles_per_request']
+                assert run['pss_mib'] > 0 and run['cpu_us'] > 0
+            for key, published in result['median'].items():
+                values = [sample[key] for sample in result['runs']]
+                assert [float(row[key]) for row in matches] == values
+                assert abs(median(values) - published) <= .00051
+            page = Page('/benchmarks?framework=' + app + '&metric=p95_ms').body
+            assert f'data-framework="{app}"' in page
+            assert 'data-unit="p95_ms" hidden' not in page
+            assert 'data-chart="' + app + '" hidden' not in page
+            assert f"{result['median']['p95_ms']:.3f}" in page
+    print('All 20 rounds, exported values and computed medians passed')
+
+
+def check_reuse():
+    def request(i):
+        if i % 4 == 0:
+            return get('/missing', status=404)
+        if i % 4 == 1:
+            return get('/docs.md', 'text/markdown')
+        if i % 4 == 2:
+            return get('/benchmarks.json', 'application/json')
+        return get('/')
+    expected = [request(i) for i in range(4)]
+    with ThreadPoolExecutor(max_workers=8) as clients:
+        for index, result in enumerate(clients.map(request, range(256))):
+            assert result == expected[index % 4], index
+    print('256 mixed responses across concurrent clients passed')
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('Run without -O so assertions are active')
+    check_pages()
+    check_data()
+    check_reuse()

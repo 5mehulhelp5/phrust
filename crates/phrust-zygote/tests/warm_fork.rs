@@ -13,6 +13,9 @@ fn workspace(relative: &str) -> String {
 
 fn request(socket: &std::path::Path) -> String {
     let mut stream = UnixStream::connect(socket).expect("connect to zygote");
+    let mut preamble = [0];
+    stream.read_exact(&mut preamble).expect("child accepted");
+    assert_eq!(preamble, [phrust_proto::ACCEPTED]);
     let frame = Frame::Request(PhpRequest {
         method: "GET".into(),
         uri: "/".into(),

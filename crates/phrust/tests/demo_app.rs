@@ -75,7 +75,10 @@ fn the_demo_page_shows_one_bootstrap_across_many_children() {
         &pages[0][..pages[0].len().min(400)]
     );
 
-    let boot_ids: HashSet<&str> = pages.iter().map(|page| card_value(page, "Boot id")).collect();
+    let boot_ids: HashSet<&str> = pages
+        .iter()
+        .map(|page| card_value(page, "Boot id"))
+        .collect();
     assert_eq!(
         boot_ids.len(),
         1,

@@ -48,12 +48,12 @@ If the log is quiet, confirm the zygote is alive at all. The master restarts a
 dead zygote, but a zygote that dies during *boot* — a broken boot script — makes
 the master exit rather than retry.
 
-## Requests return 500 with a PHP error
+## Requests return 500
 
-That is the application failing, and the error text is PHP's own. phrust returns
-500 rather than 502 precisely so this is distinguishable from an infrastructure
-problem. The child that hit the fatal is recycled afterwards, because engine
-state following a bailout is not trustworthy.
+Check the server log for PHP errors. The response body is generic by default.
+An uncaught fatal or an oversized response retires the child. If you see 502
+while a dependency is slow, check `server.request_timeout` and the child exit
+log before retrying. The request may already have changed application state.
 
 ## Sessions behave oddly with `requests_per_child = 0`
 

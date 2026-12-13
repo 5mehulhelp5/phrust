@@ -80,15 +80,17 @@ phrust splits these into three separate calls rather than one `run_script`
 helper, because the zygote needs to start a request, execute the boot script,
 and then deliberately **not** shut it down. See [the fork model](fork-model.md).
 
-## `zend_first_try` is mandatory
+## Bailout boundaries
 
-A PHP fatal error, or a call to `exit()`, unwinds the engine with `longjmp`.
-If that unwinds through Rust stack frames, the result is undefined behaviour:
-destructors do not run and the stack is left inconsistent.
+PHP can use `longjmp` on a fatal error. Unwinding through Rust would skip
+destructors. The outer script entry uses `zend_first_try`. Calls nested
+inside the VM use `zend_try` so returning restores the enclosing target.
+This includes request activation, the handler and response finalization.
+Variable registration runs entirely in C. The Rust thread prepares
+[the server variable batch](superglobals.md#_server) before activation.
+The shim can then call PHP without a Rust callback for each variable.
 
-Every call into the engine from Rust is therefore wrapped, inside the C shim,
-in `zend_first_try { ... } zend_catch { ... } zend_end_try()`. The bailout is
-converted into an ordinary error return value before it can reach Rust.
-
-**This rule has no exceptions.** Any new entry point added to `shim.c` that can
-execute PHP code must be wrapped the same way.
+The engine initializer runs inside `OnceLock`. Only the initializing thread
+can enter the NTS engine. A request guard stays on that thread and overlapping
+requests are rejected. Integration tests that initialize PHP independently
+run in separate test binaries.

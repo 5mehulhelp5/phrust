@@ -134,17 +134,29 @@ impl Server {
         let jar = self.jar(user);
         let _ = std::process::Command::new("curl")
             .args([
-                "-s", "-o", "/dev/null",
-                "-c", jar.to_str().expect("utf-8"),
+                "-s",
+                "-o",
+                "/dev/null",
+                "-c",
+                jar.to_str().expect("utf-8"),
                 &self.url("/login"),
             ])
             .output();
         let output = std::process::Command::new("curl")
             .args([
-                "-s", "-o", "/dev/null", "-D", "-", "--max-time", "30",
-                "-b", jar.to_str().expect("utf-8"),
-                "-c", jar.to_str().expect("utf-8"),
-                "-d", &format!("_username={user}&_password={password}"),
+                "-s",
+                "-o",
+                "/dev/null",
+                "-D",
+                "-",
+                "--max-time",
+                "30",
+                "-b",
+                jar.to_str().expect("utf-8"),
+                "-c",
+                jar.to_str().expect("utf-8"),
+                "-d",
+                &format!("_username={user}&_password={password}"),
                 &self.url("/login"),
             ])
             .output()

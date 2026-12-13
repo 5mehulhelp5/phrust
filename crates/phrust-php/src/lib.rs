@@ -1,13 +1,15 @@
 //! Safe wrappers over the embedded PHP engine.
 //!
 //! `phrust-sys` is the raw FFI surface; this crate is what the rest of phrust
-//! uses. It upholds PHP's single-threaded, process-global contract so that
-//! callers never have to think about it.
+//! uses. Each PHP request stays on its owning thread.
 #![warn(missing_docs)]
 
 mod interpreter;
 mod serve;
 
 pub use interpreter::{Interpreter, PhpError, Request, execute_in_current_request};
-pub use phrust_sys::{RequestEnd, RequestInfo, ResponseParts, run_worker};
+pub use phrust_sys::{
+    RequestEnd, RequestInfo, ResponseParts, WorkerThread, arm_worker_deadline, is_zts,
+    poll_worker_deadlines, run_worker, run_worker_thread, set_worker_recycle_limit, shutdown,
+};
 pub use serve::{HttpRequest, Served, request_info, serve, serve_isolated};

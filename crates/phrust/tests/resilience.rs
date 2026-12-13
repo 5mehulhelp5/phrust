@@ -62,8 +62,8 @@ fn get(port: u16, path: &str) -> (u16, String) {
 #[test]
 fn a_php_fatal_returns_500_and_the_server_keeps_serving() {
     let port = 18101;
-    let mut server = start(port, "2");
-
+    let mut server = start(port, "1");
+    let before = get(port, "/").1;
     let (status, body) = get(port, "/fatal");
     let (next_status, next_body) = get(port, "/");
 
@@ -74,10 +74,8 @@ fn a_php_fatal_returns_500_and_the_server_keeps_serving() {
         status, 500,
         "a PHP fatal is the application's failure, not a bad gateway; got body: {body:?}"
     );
-    assert!(
-        body.contains("definitely_not_a_function"),
-        "the client should receive PHP's own error output, got: {body:?}"
-    );
+    assert_eq!(body, "Internal Server Error");
+    assert_ne!(before, next_body, "child must retire after a fatal");
     assert_eq!(
         next_status, 200,
         "the server must keep serving after a fatal, got: {next_body:?}"
@@ -88,7 +86,13 @@ fn a_php_fatal_returns_500_and_the_server_keeps_serving() {
 fn headers(port: u16, path: &str) -> String {
     let output = std::process::Command::new("curl")
         .args([
-            "-s", "-D", "-", "-o", "/dev/null", "--max-time", "20",
+            "-s",
+            "-D",
+            "-",
+            "-o",
+            "/dev/null",
+            "--max-time",
+            "20",
             &format!("http://127.0.0.1:{port}{path}"),
         ])
         .output()
@@ -210,7 +214,10 @@ fn killing_children_under_load_fails_only_their_own_requests() {
     println!(
         "  killed {} children, {failed} failed, {succeeded} succeeded, statuses {:?}",
         victims.len(),
-        results.iter().map(|(status, _)| *status).collect::<Vec<_>>()
+        results
+            .iter()
+            .map(|(status, _)| *status)
+            .collect::<Vec<_>>()
     );
 
     // Without this the `failed <= victims.len()` assertion below is vacuous:
@@ -231,7 +238,10 @@ fn killing_children_under_load_fails_only_their_own_requests() {
         "killing {} children failed {failed} requests; only the requests those \
          children were serving may fail. Statuses: {:?}",
         victims.len(),
-        results.iter().map(|(status, _)| *status).collect::<Vec<_>>()
+        results
+            .iter()
+            .map(|(status, _)| *status)
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         succeeded,
@@ -239,7 +249,10 @@ fn killing_children_under_load_fails_only_their_own_requests() {
         "some requests neither succeeded nor failed cleanly"
     );
     for (status, body) in &recovered {
-        assert_eq!(*status, 200, "the pool did not return to strength: {body:?}");
+        assert_eq!(
+            *status, 200,
+            "the pool did not return to strength: {body:?}"
+        );
     }
 }
 
@@ -521,9 +534,17 @@ fn a_declaring_handler_needs_either_recycling_or_worker_mode() {
     let port = 18108;
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
         .args([
-            "serve", "--listen", &format!("127.0.0.1:{port}"),
-            "--handler", &handler, "--children", "2",
-            "--mode", "fork-per-request", "--requests-per-child", "1",
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &handler,
+            "--children",
+            "2",
+            "--mode",
+            "fork-per-request",
+            "--requests-per-child",
+            "1",
         ])
         .spawn()
         .expect("spawn phrust");
@@ -544,9 +565,17 @@ fn a_declaring_handler_needs_either_recycling_or_worker_mode() {
     let port = 18109;
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
         .args([
-            "serve", "--listen", &format!("127.0.0.1:{port}"),
-            "--handler", &handler, "--children", "1",
-            "--mode", "fork-per-request", "--requests-per-child", "0",
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--handler",
+            &handler,
+            "--children",
+            "1",
+            "--mode",
+            "fork-per-request",
+            "--requests-per-child",
+            "0",
         ])
         .spawn()
         .expect("spawn phrust");
@@ -558,15 +587,17 @@ fn a_declaring_handler_needs_either_recycling_or_worker_mode() {
     server.kill().ok();
     server.wait().ok();
 
-    let failures: Vec<&(u16, String)> = reused.iter().filter(|(status, _)| *status != 200).collect();
+    let failures: Vec<&(u16, String)> =
+        reused.iter().filter(|(status, _)| *status != 200).collect();
     assert!(
         !failures.is_empty(),
         "a reused fork-per-request child no longer hits redeclaration; the \
          constraint in warm-request-mechanism.md would be obsolete: {reused:?}"
     );
     assert!(
-        failures.iter().any(|(_, body)| body.contains("redeclare")),
-        "the failure must name the redeclaration, so the cause is obvious: {failures:?}"
+        failures
+            .iter()
+            .all(|(status, body)| *status == 500 && body == "Internal Server Error")
     );
 }
 

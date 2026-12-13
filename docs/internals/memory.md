@@ -108,48 +108,69 @@ At 100 requests a second that was about 59 GB a day. The fix releases the six
 slots before repopulating them, which is safe because each array is also
 referenced from the global symbol table.
 
-### What is still leaking
+### Releasing request input
 
-Fixing that uncovered a second leak underneath it, which is **not fixed**.
+PHP's filter extension keeps raw copies of input for `filter_input()`. A
+full PHP request shutdown releases those arrays. Previously a warm SAPI
+activation overwrote the references and retained the underlying allocations.
+phrust now invokes the filter extension's request shutdown hook before
+reactivation, while preserving the application heap.
 
-The measurement above used plain requests, which exercise only `$_SERVER`. A
-request carrying parameters leaks about 3.5 kB more, and it scales with the data:
+`tests/production.py` samples the same serving PID before, during and after
+1,001 POST requests with query fields, a cookie, a form field and a file.
+It checks both PHP heap usage and process PSS in request-cycle, worker,
+preboot and direct configurations. The repeated requests showed flat PHP
+heap usage with PHP 8.5.13 NTS on Fedora 44. These fixtures cannot establish
+a memory ceiling for an application with its own caches and extensions.
 
-| request shape (reused child) | leaked per request |
-|---|---|
-| plain | **0 B** — fixed |
-| 10 headers, 400 B each | **0 B** — fixed |
-| 30 query parameters | 3,504 B |
-| 30 POST fields | 4,669 B |
-| 20 cookies | 2,781 B |
-| file upload | 440 B |
+`reused_fork_children_release_query_form_and_cookie_data` covers reused
+forked children. `fork_per_request_zygote_memory_is_stable` measures the
+zygote separately with one request per child.
 
-What is known about it:
+### Input streams and persistent connections
 
-- It is inside **PHP's own heap** — `memory_get_usage()` sees it, so it is not
-  a phrust allocation.
-- It is **not the superglobal arrays**. Releasing `PG(http_globals)` fixes the
-  `$_SERVER` half only; additionally deleting `$_GET`, `$_POST`, `$_COOKIE` and
-  `$_REQUEST` from the global symbol table changes nothing, and instrumentation
-  confirms the arrays are then held by no one.
-- It is **not `$_REQUEST`**: `request_order=` leaves it unchanged.
-- It **is** tied to building them: `variables_order=S` gives 0 B per request.
-- **opcache accounts for about 960 B of it**; without opcache 2.5 kB remains.
-  The garbage collector is irrelevant.
-- It is **not the per-request interned string table**. Recycling it with
-  `zend_interned_strings_deactivate()` / `activate()` between requests runs
-  without crashing and changes the figure by nothing.
+The warm SAPI cycle skips full PHP resource shutdown. Reading
+`php://input` can open a temporary stream backed by memory or a file.
+SAPI deactivation clears the body pointer. Before that happens, phrust
+closes any surviving input wrappers and releases the backing stream.
+Application streams such as a separate `php://temp` cache remain open.
 
-Root cause not yet found. `a_reused_child_leaks_when_a_request_carries_parameters`
-pins the size so a regression is visible, and phrust warns at startup whenever
-children are reused.
+In-process workers also need cleanup on retirement. PHP 8.4–8.6 normally
+collects persistent handles from registered threads at engine shutdown.
+Phrust attaches each dedicated thread to PHP's Thread Safe Resource
+Manager (TSRM) once. A worker recycle runs PHP request shutdown, releases
+the persistent resource list, clears per-request buffers, then starts a
+new PHP request and executes the bootstrap again. PHP module globals live
+until thread exit. A persistent PDO connection can still serve many
+requests in the same worker. Other PHP versions retain the detach path. The upstream lifecycle changes are documented
+in [php-src #13381](https://github.com/php/php-src/pull/13381) and
+[php-src #24428](https://github.com/php/php-src/pull/24428).
 
-**The default `requests_per_child = 1` has no leak at all**, measured across
-query strings, POST bodies, cookies, headers and uploads —
-`the_default_pool_does_not_grow_for_any_request_shape` fails the build if that
-ever changes. It is another reason the default is the default.
+`tests/in_process.py` checks the PHP heap and resource count on one
+unrecycled interpreter. It also checks retained input wrappers, an
+application-owned stream and the number of open SQLite database handles
+after 12 worker restarts. These tests require the PDO SQLite extension in
+the ZTS development image.
+
+### Why thread attachment matters
+
+A Linux PHP 8.5.13 ZTS run that retired the application after every request
+grew anonymous PSS by about 24 MiB in 60,000 recycles. Valgrind showed
+additional reachable allocations from OpenSSL module configuration
+during PHP thread initialization. Repeating the test with one attachment
+per thread measured 6,672 KiB at the first response and 6,704 KiB after
+60,000 more. The regression test `frequent_recycling` warms up for 2,000
+restarts, allows less than 2 MiB growth over 10,000 more, and checks that
+application state and runtime PHP settings reset on every recycle.
+A short synthetic run cannot establish the behavior of other extensions
+or a production workload.
 
 ### Measuring this correctly
+
+The two reused-child growth tests subtract `Pss_File` from `Pss` to isolate
+anonymous and shared memory. File-backed PSS can change when another PHP
+process stops sharing a library. The separate sharing test and the release
+checks still sample total PSS.
 
 `worker_pids_of()` filters on the master's socket path, not just on the command
 line. An earlier version matched every phrust zygote on the machine and so
@@ -169,8 +190,8 @@ and PHP writes more than it looks:
   everything again.
 - **The garbage collector**, which touches objects it examines.
 
-This is another argument for the default `requests_per_child=1`: sharing is
-highest immediately after a fork.
+The `fork-per-request` default of `requests_per_child=1` maximizes sharing
+immediately after each fork.
 
 ## Reproducing
 

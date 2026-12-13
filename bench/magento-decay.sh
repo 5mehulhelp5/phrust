@@ -3,8 +3,7 @@
 # throughput and the worker tree's RSS together.
 set -u
 PUB=/work/apps/magento/pub
-cleanup() { pkill -9 -f "target/release/phrust" 2>/dev/null; }
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 MODE=${MODE:-worker}
 if [ "$MODE" = worker ]; then

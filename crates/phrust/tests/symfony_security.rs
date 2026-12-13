@@ -22,9 +22,7 @@ fn app_available() -> bool {
     if app_root().join("public/index.php").is_file() {
         return true;
     }
-    eprintln!(
-        "skipping: apps/symfony is not installed — see docs/testing-real-applications.md"
-    );
+    eprintln!("skipping: apps/symfony is not installed — see docs/testing-real-applications.md");
     false
 }
 
@@ -110,22 +108,39 @@ impl Server {
         // Visit the form first, so the session exists before authentication —
         // which is what makes session fixation testable.
         let _ = std::process::Command::new("curl")
-            .args(["-s", "-o", "/dev/null", "-c", jar.to_str().expect("utf-8"), &self.url("/login")])
+            .args([
+                "-s",
+                "-o",
+                "/dev/null",
+                "-c",
+                jar.to_str().expect("utf-8"),
+                &self.url("/login"),
+            ])
             .output();
         let output = std::process::Command::new("curl")
             .args([
-                "-s", "-o", "/dev/null", "--max-time", "30",
-                "-b", jar.to_str().expect("utf-8"),
-                "-c", jar.to_str().expect("utf-8"),
-                "-w", "%{http_code}",
-                "-d", &format!("_username={user}&_password={password}"),
+                "-s",
+                "-o",
+                "/dev/null",
+                "--max-time",
+                "30",
+                "-b",
+                jar.to_str().expect("utf-8"),
+                "-c",
+                jar.to_str().expect("utf-8"),
+                "-w",
+                "%{http_code}",
+                "-d",
+                &format!("_username={user}&_password={password}"),
                 &self.url("/login"),
             ])
             .output()
             .expect("curl");
-        String::from_utf8_lossy(&output.stdout).trim().parse().unwrap_or(0)
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
     }
-
 }
 
 impl Drop for Server {
@@ -150,8 +165,16 @@ fn two_users_never_see_each_others_session_under_concurrency() {
     }
     let server = Server::start(18160, "1");
 
-    assert_eq!(server.log_in("alice", "alice-secret"), 302, "alice could not log in");
-    assert_eq!(server.log_in("bob", "bob-secret"), 302, "bob could not log in");
+    assert_eq!(
+        server.log_in("alice", "alice-secret"),
+        302,
+        "alice could not log in"
+    );
+    assert_eq!(
+        server.log_in("bob", "bob-secret"),
+        302,
+        "bob could not log in"
+    );
 
     let alice_session = field(&server.as_user("alice", "/whoami").1, "session").to_owned();
     let bob_session = field(&server.as_user("bob", "/whoami").1, "session").to_owned();
@@ -180,14 +203,38 @@ fn two_users_never_see_each_others_session_under_concurrency() {
     });
 
     for body in &alice_seen {
-        assert_eq!(field(body, "user"), "alice", "alice was served someone else: {body:?}");
-        assert_eq!(field(body, "session"), alice_session, "alice's session changed: {body:?}");
-        assert_eq!(field(body, "roles"), "ROLE_ADMIN", "alice's roles changed: {body:?}");
+        assert_eq!(
+            field(body, "user"),
+            "alice",
+            "alice was served someone else: {body:?}"
+        );
+        assert_eq!(
+            field(body, "session"),
+            alice_session,
+            "alice's session changed: {body:?}"
+        );
+        assert_eq!(
+            field(body, "roles"),
+            "ROLE_ADMIN",
+            "alice's roles changed: {body:?}"
+        );
     }
     for body in &bob_seen {
-        assert_eq!(field(body, "user"), "bob", "bob was served someone else: {body:?}");
-        assert_eq!(field(body, "session"), bob_session, "bob's session changed: {body:?}");
-        assert_eq!(field(body, "roles"), "ROLE_USER", "bob's roles changed: {body:?}");
+        assert_eq!(
+            field(body, "user"),
+            "bob",
+            "bob was served someone else: {body:?}"
+        );
+        assert_eq!(
+            field(body, "session"),
+            bob_session,
+            "bob's session changed: {body:?}"
+        );
+        assert_eq!(
+            field(body, "roles"),
+            "ROLE_USER",
+            "bob's roles changed: {body:?}"
+        );
     }
 
     // If every request landed on one worker, this proves nothing about forking.
@@ -207,14 +254,23 @@ fn authorization_is_enforced_for_each_identity() {
     server.log_in("bob", "bob-secret");
 
     let (admin_status, admin_body) = server.as_user("alice", "/admin");
-    assert_eq!(admin_status, 200, "an administrator was refused the admin area");
+    assert_eq!(
+        admin_status, 200,
+        "an administrator was refused the admin area"
+    );
     assert_eq!(field(&admin_body, "user"), "alice");
 
     let (bob_status, _) = server.as_user("bob", "/admin");
-    assert_eq!(bob_status, 403, "a non-administrator reached the admin area");
+    assert_eq!(
+        bob_status, 403,
+        "a non-administrator reached the admin area"
+    );
 
     let (anon_status, _) = server.as_user("nobody", "/admin");
-    assert_eq!(anon_status, 302, "an anonymous visitor was not sent to log in");
+    assert_eq!(
+        anon_status, 302,
+        "an anonymous visitor was not sent to log in"
+    );
 }
 
 #[test]
@@ -235,11 +291,19 @@ fn a_planted_session_id_does_not_survive_authentication() {
     let jar = server.jars.join("victim.jar");
     let status = std::process::Command::new("curl")
         .args([
-            "-s", "-o", "/dev/null", "--max-time", "30",
-            "-H", &format!("Cookie: PHPSESSID={PLANTED}"),
-            "-c", jar.to_str().expect("utf-8"),
-            "-w", "%{http_code}",
-            "-d", "_username=alice&_password=alice-secret",
+            "-s",
+            "-o",
+            "/dev/null",
+            "--max-time",
+            "30",
+            "-H",
+            &format!("Cookie: PHPSESSID={PLANTED}"),
+            "-c",
+            jar.to_str().expect("utf-8"),
+            "-w",
+            "%{http_code}",
+            "-d",
+            "_username=alice&_password=alice-secret",
             &server.url("/login"),
         ])
         .output()
@@ -275,8 +339,11 @@ fn a_planted_session_id_does_not_survive_authentication() {
     // And the planted id must be worthless.
     let output = std::process::Command::new("curl")
         .args([
-            "-s", "--max-time", "30",
-            "-H", &format!("Cookie: PHPSESSID={PLANTED}"),
+            "-s",
+            "--max-time",
+            "30",
+            "-H",
+            &format!("Cookie: PHPSESSID={PLANTED}"),
             &server.url("/whoami"),
         ])
         .output()
@@ -296,7 +363,10 @@ fn logging_out_ends_the_session() {
     }
     let server = Server::start(18163, "1");
     assert_eq!(server.log_in("alice", "alice-secret"), 302);
-    assert_eq!(field(&server.as_user("alice", "/whoami").1, "user"), "alice");
+    assert_eq!(
+        field(&server.as_user("alice", "/whoami").1, "user"),
+        "alice"
+    );
 
     let _ = server.as_user("alice", "/logout");
 
@@ -331,7 +401,10 @@ fn reusing_children_warns_because_front_controllers_are_not_re_executable() {
             "--listen",
             "127.0.0.1:18164",
             "--handler",
-            &format!("{}/../../fixtures/warm/handler.php", env!("CARGO_MANIFEST_DIR")),
+            &format!(
+                "{}/../../fixtures/warm/handler.php",
+                env!("CARGO_MANIFEST_DIR")
+            ),
             "--children",
             "1",
             "--mode",

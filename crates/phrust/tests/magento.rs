@@ -6,22 +6,13 @@
 //! worker mode breaks — that different URLs return different pages — so that
 //! any future worker recipe has to satisfy it before it can be believed.
 //!
-//! Setup is in docs/testing-real-applications.md. The tests skip, rather than
-//! fail, when the application is absent.
+//! Run with --ignored after following docs/testing-real-applications.md.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 fn app_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/magento")
-}
-
-fn app_available() -> bool {
-    if app_root().join("app/etc/env.php").is_file() {
-        return true;
-    }
-    eprintln!("skipping: apps/magento is not installed — see docs/testing-real-applications.md");
-    false
 }
 
 struct Server {
@@ -95,10 +86,12 @@ fn title(body: &str) -> String {
 }
 
 #[test]
+#[ignore = "requires a Magento installation, MariaDB and OpenSearch"]
 fn magento_serves_its_storefront_unchanged() {
-    if !app_available() {
-        return;
-    }
+    assert!(
+        app_root().join("pub/index.php").is_file(),
+        "install apps/magento first"
+    );
     let server = Server::start(18240);
 
     let (status, body) = server.get("/");
@@ -111,10 +104,12 @@ fn magento_serves_its_storefront_unchanged() {
 }
 
 #[test]
+#[ignore = "requires a Magento installation, MariaDB and OpenSearch"]
 fn different_urls_return_different_pages() {
-    if !app_available() {
-        return;
-    }
+    assert!(
+        app_root().join("pub/index.php").is_file(),
+        "install apps/magento first"
+    );
     // This is the property a naive worker mode breaks, and it breaks it
     // *silently*: Magento's request object is a shared instance in the object
     // manager built from the first request, so every later URL is served the
@@ -137,7 +132,10 @@ fn different_urls_return_different_pages() {
 
     assert_eq!(home_status, 200, "home");
     assert_eq!(login_status, 200, "login");
-    assert_eq!(missing_status, 404, "a missing page must be a 404, got {missing_status}");
+    assert_eq!(
+        missing_status, 404,
+        "a missing page must be a 404, got {missing_status}"
+    );
     assert_eq!(home_again_status, 200, "home again");
 
     assert_ne!(

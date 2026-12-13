@@ -32,10 +32,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # --test-threads=1 is mandatory, not a preference: PHP's engine state is
-      # process-global, so parallel tests would start and end PHP requests on
-      # top of each other. docs/development.md explains why this will not change.
-      #
+      - name: Formatting and strict Clippy
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci bash -ec '
+            cargo fmt --all -- --check
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+          '
+
+      - name: Install Symfony and Laravel fixtures
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work -e COMPOSER_ALLOW_SUPERUSER=1 \
+            phrust-dev:ci bash tests/setup-apps.sh
+
       # The pool-growth test is skipped here and run alone below. It measures a
       # PSS plateau against a 512 kB ceiling over 800 requests, which a
       # contended back-to-back suite run perturbs; it has produced a false
@@ -43,14 +51,48 @@ jobs:
       - name: Test
         run: |
           docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci \
-            cargo test --workspace -- --test-threads=1 \
-              --skip the_default_pool_does_not_grow_for_any_request_shape
+            cargo test --locked --workspace -- --test-threads=1 \
+              --skip fork_per_request_zygote_memory_is_stable
 
       - name: The pool-growth test, on its own
         run: |
           docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci \
-            cargo test -p phrust --test memory -- --test-threads=1 \
-              the_default_pool_does_not_grow_for_any_request_shape
+            cargo test --locked -p phrust --test memory -- --test-threads=1 \
+              fork_per_request_zygote_memory_is_stable
+
+      - name: Extract the committed source release
+        run: |
+          bash tests/source_release.sh
+          mkdir -p target/source
+          tar -xzf target/releases/phrust-*.tar.gz -C target/source
+
+      - name: Release HTTP and lifecycle regressions
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci bash -ec '
+            cd target/source/phrust
+            cargo build --locked --release -p phrust
+            python3 tests/production.py target/release/phrust
+            python3 tests/php_ini.py target/release/phrust
+            cd website
+            ../target/release/phrust serve --config phrust.toml --listen 127.0.0.1:8197 &
+            server=$!
+            trap "kill -TERM $server" EXIT
+            curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8197/ -o /dev/null
+            python3 tests/smoke.py
+          '
+
+      - name: In-process workers on ZTS PHP
+        run: |
+          docker tag phrust-dev:ci phrust-dev
+          docker build -t phrust-dev-zts:ci -f docker/Dockerfile.zts docker
+          docker run --rm -v "$PWD:/work" -w /work phrust-dev-zts:ci bash -ec '
+            cargo build --locked --release -p phrust
+            python3 tests/in_process.py
+            python3 tests/php_ini.py target/zts/release/phrust --in-process
+            python3 tests/store.py
+            python3 tests/store_soak.py target/zts/release/phrust 20
+            python3 tests/store_adapters.py
+          '
 
   docs:
     name: Docs build

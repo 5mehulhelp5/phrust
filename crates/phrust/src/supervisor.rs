@@ -8,8 +8,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::Mutex;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -43,11 +43,6 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// Describes a zygote without starting it.
-    pub fn new(executable: PathBuf, args: Vec<OsString>, socket: PathBuf) -> Self {
-        Self::with_env(executable, args, socket, Vec::new())
-    }
-
-    /// The same, with an environment for the zygote this supervises.
     pub fn with_env(
         executable: PathBuf,
         args: Vec<OsString>,
@@ -71,14 +66,15 @@ impl Supervisor {
         Arc::clone(&self.restarts)
     }
 
-    /// Starts the zygote and waits until it is serving.
+    /// Wait for the zygote to bind. Serving children report readiness separately.
     ///
     /// Fails if the zygote exits before binding its socket — a broken boot
     /// script, for instance. The caller should treat that as fatal rather than
     /// serve traffic from a zygote that never booted.
     pub fn start(&self) -> Result<(), String> {
+        let _ = std::fs::remove_file(&self.socket);
         self.spawn()?;
-        self.wait_until_ready()
+        self.wait_until_bound()
     }
 
     fn spawn(&self) -> Result<(), String> {
@@ -91,7 +87,7 @@ impl Supervisor {
         Ok(())
     }
 
-    fn wait_until_ready(&self) -> Result<(), String> {
+    fn wait_until_bound(&self) -> Result<(), String> {
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
             if self.socket.exists() {
@@ -119,11 +115,19 @@ impl Supervisor {
 
     /// Watches the zygote and restarts it when it dies. Never returns until
     /// [`Supervisor::stop`] is called.
-    pub fn supervise(&self) {
+    pub fn supervise(&self, pool: &phrust_master::Pool) {
+        let mut last_live = Instant::now();
         while !self.stopping.load(Ordering::Relaxed) {
             std::thread::sleep(POLL_INTERVAL);
             if self.stopping.load(Ordering::Relaxed) {
                 return;
+            }
+            if pool.live() > 0 {
+                last_live = Instant::now();
+            } else if last_live.elapsed() >= READY_TIMEOUT {
+                tracing::error!("no child reached the request loop within the startup deadline");
+                self.stop();
+                std::process::exit(phrust_zygote::EXIT_REFUSED);
             }
             let Some(status) = self.exited() else {
                 continue;
@@ -139,8 +143,7 @@ impl Supervisor {
                     "zygote refused to start; not restarting. The reason is \
                      above this line."
                 );
-                self.terminate_group();
-                let _ = std::fs::remove_file(&self.socket);
+                self.stop();
                 std::process::exit(phrust_zygote::EXIT_REFUSED);
             }
 
@@ -153,7 +156,7 @@ impl Supervisor {
             // The dead zygote's socket file is stale; the new one rebinds it.
             let _ = std::fs::remove_file(&self.socket);
 
-            match self.spawn().and_then(|()| self.wait_until_ready()) {
+            match self.spawn().and_then(|()| self.wait_until_bound()) {
                 Ok(()) => tracing::info!("zygote restarted"),
                 Err(error) => {
                     tracing::error!(%error, "zygote restart failed; retrying");
@@ -180,5 +183,6 @@ impl Supervisor {
             let _ = child.wait();
         }
         let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(self.socket.with_extension("live"));
     }
 }

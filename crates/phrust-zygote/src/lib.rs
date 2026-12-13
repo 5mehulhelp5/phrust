@@ -19,5 +19,4 @@ mod zygote;
 
 pub use isolation::Isolation;
 pub use process::{spawn_zygote, terminate_process_group};
-pub use zygote::{ZygoteConfig, ZygoteError, run};
-
+pub use zygote::{ZygoteConfig, ZygoteError, run, run_with_ini_file};

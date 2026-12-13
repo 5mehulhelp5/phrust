@@ -1,9 +1,31 @@
-# phrust
+# Phrust
 
-A Rust HTTP/1 server that embeds PHP: one binary where you would otherwise run
-nginx, a php-fpm pool, and FastCGI between them.
+A Rust HTTP/1.1 server with embedded PHP. **1.0.0-rc1** is a release candidate
+under active development.
 
-Three ways to run an application, because they suit different ones:
+## Install
+
+The Linux x86-64 binary includes PHP 8.5.13 ZTS and needs glibc 2.35+ and libgcc.
+
+```sh
+curl -fsSL https://phrust.dev/install.sh | sh
+```
+
+The installer checks the archive's SHA-256 digest and installs to
+`$HOME/.local/bin` or `/usr/local/bin` for root. See the [installation guide](https://phrust.dev/docs)
+for PATH, upgrades and Docker, or [inspect the installer](website/public/install.sh).
+
+From your PHP project, generate a configuration once and start the server.
+
+```sh
+phrust init .
+phrust serve --config phrust.toml
+```
+
+[Configuration reference](https://phrust.dev/docs/configuration) ·
+[Worker benchmarks](https://phrust.dev/benchmarks) · [AI agent guides](https://phrust.dev/llms.txt)
+
+## Execution modes
 
 | mode | isolation by | needs from the application |
 |---|---|---|
@@ -11,28 +33,27 @@ Three ways to run an application, because they suit different ones:
 | `worker` | the application, between requests | a worker script |
 | `fork-per-request` | a fresh process forked from a warm zygote | an entry script that runs once |
 
-phrust is an alternative to FrankenPHP, and it is honest about where the wins
-are. On Magento it **ties nginx + php-fpm** on throughput and is ~1.87× ahead of
-FrankenPHP's classic mode; in worker mode on Symfony it is ~1.37× *behind*
-FrankenPHP. PHP itself is the bottleneck in every configuration, so the case for
-phrust is one binary, process isolation with a per-request blast radius, and
-**application compatibility** — not requests per second. Every number here is
-measured, with the losses included: see [benchmarks](docs/benchmarks.md).
+Worker mode also supports [in-process PHP threads](docs/worker-mode.md#in-process-workers).
+Build with ZTS PHP and add `--in-process` to run the HTTP server and PHP
+workers in one process. The default keeps separate worker processes.
+
+Performance depends on the application and isolation model. On two
+lightweight Symfony and Laravel routes, in-process phrust and FrankenPHP
+workers were within a few percent of each other. FrankenPHP led the earlier
+process-isolated worker comparison. On an unmodified Magento storefront,
+phrust in request-cycle mode matched nginx + php-fpm. See the
+[benchmarks](docs/benchmarks.md) for the configurations and limitations.
 
 See [the design](docs/superpowers/specs/2026-08-21-phrust-v2.md).
 
 ## Tested against
 
-Symfony, Laravel, WordPress and Magento, each in CI against a real
-installation — including what does *not* work: WordPress is refused in worker
-mode, with the measurement, and Magento needs a recipe phrust does not ship.
+CI installs Symfony 7.4 and Laravel 13 and runs their adapter tests.
+Magento requires a separate installation and an explicit test run. WordPress
+compatibility has been checked manually. Neither has a supported worker recipe.
 See [testing real applications](docs/testing-real-applications.md).
 
-## Status
-
-Early. The walking skeleton runs; see [docs/demo.md](docs/demo.md).
-
-## Quick start
+## Development
 
 ```bash
 docker compose build dev
@@ -44,6 +65,7 @@ docker compose run --rm dev cargo test --workspace -- --test-threads=1
 - [Development](docs/development.md) — how to build and test
 - [Demo](docs/demo.md) — see a warm bootstrap with your own eyes
 - [Benchmarks](docs/benchmarks.md) — measured, caveats included
+- [Shared cache and sessions](docs/shared-store.md) — memory, LMDB and framework adapters
 - [Testing real applications](docs/testing-real-applications.md) — Symfony, session isolation, security
 - [Deployment](docs/deployment.md) — what to put in front, how to stop it, what to watch
 - [Getting started](docs/getting-started.md) — `phrust init`, and running any PHP app

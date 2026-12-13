@@ -74,9 +74,20 @@ fn request_cycle_serves_a_declaring_script_repeatedly() {
     server.wait().ok();
 
     for (status, body) in &responses {
-        assert_eq!(*status, 200, "a request failed on a persistent child: {body:?}");
-        assert_eq!(field(body, "fn"), "ok", "the declared function was unusable");
-        assert_eq!(field(body, "class"), "declared", "the declared class was unusable");
+        assert_eq!(
+            *status, 200,
+            "a request failed on a persistent child: {body:?}"
+        );
+        assert_eq!(
+            field(body, "fn"),
+            "ok",
+            "the declared function was unusable"
+        );
+        assert_eq!(
+            field(body, "class"),
+            "declared",
+            "the declared class was unusable"
+        );
     }
 
     // The point of worker mode: the processes stay.
@@ -155,7 +166,6 @@ fn fork_per_request_still_works_and_still_forks() {
         pids.len()
     );
 }
-
 
 // ── worker mode: the application stays booted ───────────────────────────────
 
@@ -288,7 +298,10 @@ fn worker_mode_without_a_worker_script_says_so() {
         let _ = pipe.read_to_string(&mut stderr);
     }
 
-    assert!(exited.is_some(), "worker mode without a script must not start serving");
+    assert!(
+        exited.is_some(),
+        "worker mode without a script must not start serving"
+    );
     assert!(
         stderr.contains("worker script"),
         "the error must say what is missing:\n{stderr}"
@@ -334,7 +347,12 @@ fn start_exit_worker(port: u16) -> std::process::Child {
 
 fn fetch(port: u16, path: &str) -> String {
     let output = std::process::Command::new("curl")
-        .args(["-s", "--max-time", "20", &format!("http://127.0.0.1:{port}{path}")])
+        .args([
+            "-s",
+            "--max-time",
+            "20",
+            &format!("http://127.0.0.1:{port}{path}"),
+        ])
         .output()
         .expect("curl");
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -370,21 +388,20 @@ fn exit_in_a_handler_ends_the_request_not_the_worker() {
 }
 
 #[test]
-fn an_uncaught_exception_does_not_retire_the_worker() {
+fn an_uncaught_exception_discards_partial_output_and_retires_the_worker() {
     let port = 18187;
     let mut server = start_exit_worker(port);
 
     let first = boot_of(&fetch(port, "/?end=return"));
-    let _ = fetch(port, "/?end=throw");
+    let (status, body) = get_path(port, "/?end=throw");
     let after = boot_of(&fetch(port, "/?end=return"));
 
     server.kill().ok();
     server.wait().ok();
 
-    assert_eq!(
-        after, first,
-        "one failing request must not cost the application its boot"
-    );
+    assert_eq!(status, 500);
+    assert_eq!(body, "Internal Server Error");
+    assert_ne!(first, after);
 }
 
 #[test]
@@ -530,8 +547,16 @@ fn a_self_serving_child_serves_static_files_without_php() {
     let css = fetch(port, "/style.css");
     let headers = {
         let output = std::process::Command::new("curl")
-            .args(["-s", "-D", "-", "-o", "/dev/null", "--max-time", "20",
-                   &format!("http://127.0.0.1:{port}/style.css")])
+            .args([
+                "-s",
+                "-D",
+                "-",
+                "-o",
+                "/dev/null",
+                "--max-time",
+                "20",
+                &format!("http://127.0.0.1:{port}/style.css"),
+            ])
             .output()
             .expect("curl");
         String::from_utf8_lossy(&output.stdout).to_lowercase()
@@ -545,7 +570,10 @@ fn a_self_serving_child_serves_static_files_without_php() {
     server.kill().ok();
     server.wait().ok();
 
-    assert!(css.contains("rebeccapurple"), "static file not served: {css:?}");
+    assert!(
+        css.contains("rebeccapurple"),
+        "static file not served: {css:?}"
+    );
     assert!(
         headers.contains("content-type: text/css"),
         "a stylesheet must not be served as something else:\n{headers}"
@@ -642,7 +670,10 @@ fn direct_mode_keeps_a_connection_alive_across_requests() {
     // The readiness probe already used this child, so the run does not start at
     // one. What matters is that all three were served by the same booted worker,
     // consecutively, without a reconnect resetting anything.
-    let numbers: Vec<u32> = counters.iter().map(|c| c.parse().expect("counter")).collect();
+    let numbers: Vec<u32> = counters
+        .iter()
+        .map(|c| c.parse().expect("counter"))
+        .collect();
     assert_eq!(numbers.len(), 3, "three responses expected: {body:?}");
     assert_eq!(
         numbers[1],
@@ -684,13 +715,19 @@ fn direct_mode_gives_php_the_peer_address_and_the_post_body() {
         .split_whitespace()
         .find_map(|part| part.strip_prefix("remote="))
         .unwrap_or("MISSING");
-    assert_eq!(remote, "127.0.0.1", "REMOTE_ADDR was not carried through: {body:?}");
+    assert_eq!(
+        remote, "127.0.0.1",
+        "REMOTE_ADDR was not carried through: {body:?}"
+    );
 
     let len = body
         .split_whitespace()
         .find_map(|part| part.strip_prefix("len="))
         .unwrap_or("MISSING");
-    assert_eq!(len, "14", "the POST body was not delivered intact: {body:?}");
+    assert_eq!(
+        len, "14",
+        "the POST body was not delivered intact: {body:?}"
+    );
 }
 
 #[test]
@@ -728,7 +765,10 @@ fn direct_mode_rejects_an_oversized_body_without_dying() {
     server.kill().ok();
     server.wait().ok();
 
-    assert_eq!(code, "413", "an oversized body must be refused with 413, got {code}");
+    assert_eq!(
+        code, "413",
+        "an oversized body must be refused with 413, got {code}"
+    );
     assert!(
         after.contains("boot="),
         "the child died on a hostile request instead of refusing it: {after:?}"
@@ -778,10 +818,7 @@ fn a_worker_script_run_outside_worker_mode_says_so() {
         status, 500,
         "expected an error, got {status} with body {body:?}"
     );
-    assert!(
-        body.contains("worker mode"),
-        "the error must name the actual problem; got {body:?}"
-    );
+    assert_eq!(body, "Internal Server Error");
 }
 
 #[test]
@@ -1045,7 +1082,11 @@ fallback_children = 1
     assert_eq!(home_status, 200, "home: {home:?}");
     assert_eq!(asset_status, 200, "asset: {asset:?}");
 
-    assert_eq!(worker_field(&home, "who"), "worker", "home came from {home:?}");
+    assert_eq!(
+        worker_field(&home, "who"),
+        "worker",
+        "home came from {home:?}"
+    );
     assert_eq!(
         worker_field(&asset, "who"),
         "fallback",

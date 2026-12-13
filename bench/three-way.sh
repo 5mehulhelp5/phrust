@@ -1,6 +1,7 @@
 #!/bin/bash
 # nginx+php-fpm vs FrankenPHP vs phrust, same Magento, 4 workers each.
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 mkdir -p /tmp/nginx /tmp/fpm
 N=400; C=4; REPS=3
 
@@ -54,21 +55,21 @@ php-fpm -y /work/bench/php-fpm.conf >/dev/null 2>&1 &
 nginx -p /tmp/nginx -c /work/bench/nginx.conf >/dev/null 2>&1 &
 for i in $(seq 1 100); do curl -sf -o /dev/null http://localhost:8090/ && break; sleep 0.3; done
 bench "nginx + php-fpm" http://localhost:8090/ fpm
-pkill nginx; pkill php-fpm; sleep 2
+stop_benchmark_jobs; sleep 2
 
 PHP_INI_SCAN_DIR=/work/bench/frankenphp bench/bin/frankenphp run --config /work/bench/frankenphp/Caddyfile >/dev/null 2>&1 &
 for i in $(seq 1 120); do curl -sf -o /dev/null http://localhost:8099/ && break; sleep 0.5; done
 bench "FrankenPHP (classic)" http://localhost:8099/ franken
-pkill -f frankenphp; sleep 2
+stop_benchmark_jobs; sleep 2
 
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub \
   --children 4 --mode worker --requests-per-child 0 >/dev/null 2>&1 &
 for i in $(seq 1 200); do curl -sf -o /dev/null http://localhost:8097/ && break; sleep 0.5; done
 bench "phrust (worker mode)" http://localhost:8097/ phrust
-pkill -f "0.0.0.0:8097"; sleep 2
+stop_benchmark_jobs; sleep 2
 
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub \
   --children 4 --mode fork-per-request --requests-per-child 1 >/dev/null 2>&1 &
 for i in $(seq 1 200); do curl -sf -o /dev/null http://localhost:8097/ && break; sleep 0.5; done
 bench "phrust (fork per request)" http://localhost:8097/ phrust
-pkill -f "0.0.0.0:8097"
+stop_benchmark_jobs

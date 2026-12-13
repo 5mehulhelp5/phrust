@@ -32,6 +32,15 @@ Built from three sources:
    `SERVER_PORT`, `REMOTE_ADDR`, `GATEWAY_INTERFACE`.
 3. **Request headers**, mapped by the CGI rule below.
 
+Rust packs the names and values into a reusable buffer on the owning
+thread. Each entry describes its position in that buffer. The SAPI gets
+the whole batch after the buffer has finished growing. It imports the
+environment on every request, reserves space for the entries and registers
+ordinary CGI keys with PHP's `php_register_known_variable()`. Names that
+need normalization or array parsing go through `php_register_variable_safe()`.
+Registration preserves the original order, including repeated headers.
+The PHP arrays are still rebuilt for each request.
+
 ### The header naming rule
 
 ```
@@ -58,19 +67,18 @@ master forwarded. Requires `SG(server_context)` to be non-NULL — see
 ## `$_COOKIE`
 
 From the SAPI's `read_cookies` callback, which returns the raw `Cookie` header.
-The pointer must stay valid for the whole request, so the shim owns the string
-and frees it when the next request replaces it. PHP does not free it, matching
-what the cgi and fpm SAPIs assume.
+The Rust request buffer keeps the cookie string alive until SAPI deactivation
+or request shutdown. PHP borrows a separate copy from the one used to
+build `$_SERVER`, so parsing the cookie cannot change the server variable.
 
 ## `$_FILES`
 
 Populated by PHP's own rfc1867 multipart handler during `sapi_activate()`,
 from the same body buffer as `$_POST`. Uploads land in `upload_tmp_dir`.
 
-Because a reused child never runs a request shutdown, **PHP's automatic cleanup
-of unmoved temporary upload files does not happen** on `RequestEnd::Reuse`.
-With the default `requests_per_child=1` it does. This is on the list in
-[the warm request mechanism](warm-request-mechanism.md).
+PHP cleans up unmoved files at SAPI deactivation. A worker deactivates the
+previous request as the next one starts. A killed child can leave temporary
+files behind, so monitor disk usage as well as heap usage.
 
 ## `$_SESSION`
 

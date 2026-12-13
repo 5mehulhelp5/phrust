@@ -2,6 +2,7 @@
 # Three repetitions of each configuration. One 300-request run has proved
 # unreliable enough to reverse a conclusion twice, so report medians.
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 mkdir -p /tmp/nginx /tmp/fpm
 N=400; C=4; REPS=3
 
@@ -26,15 +27,17 @@ for i in $(seq 1 100); do curl -sf -o /dev/null http://localhost:8090/ && break;
 { for r in $(seq 1 $REPS); do measure http://localhost:8090/; done; } | report "nginx + php-fpm"
 
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub \
-  --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+  --mode fork-per-request --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+phrust_pid=$!
 for i in $(seq 1 200); do curl -sf -o /dev/null http://localhost:8097/ && break; sleep 0.5; done
 { for r in $(seq 1 $REPS); do measure http://localhost:8097/; done; } | report "phrust cold"
-pkill -f "listen 0.0.0.0:8097"; sleep 2
+stop_benchmark_jobs "$phrust_pid"; sleep 2
 
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub --index index-warm.php \
-  --boot apps/magento/phrust-boot.php --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+  --boot apps/magento/phrust-boot.php --mode fork-per-request --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+phrust_pid=$!
 for i in $(seq 1 200); do curl -sf -o /dev/null http://localhost:8097/ && break; sleep 0.5; done
 { for r in $(seq 1 $REPS); do measure http://localhost:8097/; done; } | report "phrust warm"
-pkill -f "listen 0.0.0.0:8097"
+stop_benchmark_jobs "$phrust_pid"
 
-pkill nginx; pkill php-fpm
+stop_benchmark_jobs

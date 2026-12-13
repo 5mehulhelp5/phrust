@@ -2,8 +2,7 @@
 # Correctness soak + throughput for the container-rollback worker.
 set -u
 PUB=/work/apps/magento/pub
-cleanup() { pkill -9 -f "target/release/phrust" 2>/dev/null; }
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 start() { # port mode extra...
   ./target/release/phrust serve --listen 127.0.0.1:$1 --docroot $PUB --children 4 "${@:2}" >>/tmp/spike.log 2>&1 &

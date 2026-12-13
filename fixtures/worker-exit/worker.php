@@ -1,8 +1,7 @@
 <?php
 
 // A worker whose handler ends requests the way most PHP does: with exit(), or
-// by throwing. Neither may retire the worker — the application booted once and
-// has to survive one bad request, or one redirect.
+// by throwing. Only the uncaught exception should retire this worker.
 //
 //   /?end=return     finish normally
 //   /?end=exit       exit(), as wp_redirect() and Symfony's Runtime do

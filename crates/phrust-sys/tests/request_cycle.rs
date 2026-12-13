@@ -41,4 +41,3 @@ fn what_survives_a_request_cycle() {
     // Deliberately not asserting on `after_cycle` - this test exists to
     // discover the answer, and the assertion is added once it is known.
 }
-

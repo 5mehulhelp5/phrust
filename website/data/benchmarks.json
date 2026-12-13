@@ -1,0 +1,322 @@
+{
+  "date": "2026-12-13",
+  "php": "8.5.9 ZTS",
+  "workers": 4,
+  "connections": 64,
+  "samples": 5,
+  "seconds": 10,
+  "transport": "loopback HTTP/1.1",
+  "opcache": true,
+  "jit": false,
+  "server_cpus": "0-7",
+  "client_cpus": "8-19",
+  "processor": "Intel Core Ultra 7 265K",
+  "source": "https://github.com/jakwinkler/phrust/blob/HEAD/docs/benchmarks.md#2026-12-13-rc1-worker-performance",
+  "notes": "Phrust 1.0.0-rc1 in-process (36 PHP extensions) and FrankenPHP 1.12.7 worker (78). No session or shared-store access. Alternating order on an Intel Core Ultra 7 265K. Server CPUs 0–7, load generator CPUs 8–19. HTTP/1.1 loopback, OPcache on, JIT off. PSS is proportional memory in MiB sampled after each run. CPU cycles and CPU time per successful response cover the server process including its threads. Hardware cycles measured with perf stat cpu_core/cycles/. Compare medians within each route only.",
+  "routes": {
+    "symfony": {
+      "framework": "Symfony 7.4",
+      "path": "/whoami",
+      "servers": {
+        "Phrust": {
+          "median": {
+            "rps": 37663.238,
+            "p50_ms": 1.663,
+            "p95_ms": 1.909,
+            "p99_ms": 2.139,
+            "pss_mib": 69.752,
+            "cycles_per_request": 607884.532,
+            "cpu_us": 118.035
+          },
+          "runs": [
+            {
+              "round": 1,
+              "requests": 377846,
+              "cycles": 229190028148,
+              "rps": 37774.8717201838,
+              "p50_ms": 1.659891,
+              "p95_ms": 1.896914,
+              "p99_ms": 2.138058,
+              "pss_mib": 69.724609375,
+              "cycles_per_request": 606569.9468778286,
+              "cpu_us": 117.7993150648677
+            },
+            {
+              "round": 2,
+              "requests": 376754,
+              "cycles": 229022928968,
+              "rps": 37663.23817882497,
+              "p50_ms": 1.663727,
+              "p95_ms": 1.909955,
+              "p99_ms": 2.138703,
+              "pss_mib": 69.748046875,
+              "cycles_per_request": 607884.531997006,
+              "cpu_us": 118.03457959305011
+            },
+            {
+              "round": 3,
+              "requests": 372067,
+              "cycles": 228113058512,
+              "rps": 37196.31284036818,
+              "p50_ms": 1.677954,
+              "p95_ms": 1.953003,
+              "p99_ms": 2.164207,
+              "pss_mib": 69.751953125,
+              "cycles_per_request": 613096.723203079,
+              "cpu_us": 119.01082331945587
+            },
+            {
+              "round": 4,
+              "requests": 376405,
+              "cycles": 228961467105,
+              "rps": 37629.34908049968,
+              "p50_ms": 1.662622,
+              "p95_ms": 1.908778,
+              "p99_ms": 2.124441,
+              "pss_mib": 69.771484375,
+              "cycles_per_request": 608284.8716276351,
+              "cpu_us": 118.03775188958703
+            },
+            {
+              "round": 5,
+              "requests": 377499,
+              "cycles": 228831207549,
+              "rps": 37738.464965850704,
+              "p50_ms": 1.659314,
+              "p95_ms": 1.90369,
+              "p99_ms": 2.142559,
+              "pss_mib": 69.775390625,
+              "cycles_per_request": 606176.9900026225,
+              "cpu_us": 117.69567601503581
+            }
+          ]
+        },
+        "FrankenPHP": {
+          "median": {
+            "rps": 36171.896,
+            "p50_ms": 1.709,
+            "p95_ms": 2.1,
+            "p99_ms": 2.396,
+            "pss_mib": 154.938,
+            "cycles_per_request": 696506.236,
+            "cpu_us": 135.569
+          },
+          "runs": [
+            {
+              "round": 1,
+              "requests": 362953,
+              "cycles": 251837357107,
+              "rps": 36282.607574679096,
+              "p50_ms": 1.703658,
+              "p95_ms": 2.102077,
+              "p99_ms": 2.396276,
+              "pss_mib": 155.09375,
+              "cycles_per_request": 693856.6621766455,
+              "cpu_us": 135.08636104399193
+            },
+            {
+              "round": 2,
+              "requests": 362422,
+              "cycles": 251940118893,
+              "rps": 36232.89900757818,
+              "p50_ms": 1.708331,
+              "p95_ms": 2.094922,
+              "p99_ms": 2.379998,
+              "pss_mib": 154.26953125,
+              "cycles_per_request": 695156.8030997014,
+              "cpu_us": 135.3118740032338
+            },
+            {
+              "round": 3,
+              "requests": 358460,
+              "cycles": 250033105784,
+              "rps": 35835.20584830112,
+              "p50_ms": 1.709441,
+              "p95_ms": 2.173904,
+              "p99_ms": 2.894773,
+              "pss_mib": 155.046875,
+              "cycles_per_request": 697520.2415443843,
+              "cpu_us": 135.7752608380293
+            },
+            {
+              "round": 4,
+              "requests": 361644,
+              "cycles": 252197276652,
+              "rps": 36153.160759612794,
+              "p50_ms": 1.712302,
+              "p95_ms": 2.100351,
+              "p99_ms": 2.410013,
+              "pss_mib": 154.9375,
+              "cycles_per_request": 697363.3646680161,
+              "cpu_us": 135.74122617823053
+            },
+            {
+              "round": 5,
+              "requests": 361808,
+              "cycles": 252001528235,
+              "rps": 36171.89622625168,
+              "p50_ms": 1.710554,
+              "p95_ms": 2.088349,
+              "p99_ms": 2.362962,
+              "pss_mib": 154.53125,
+              "cycles_per_request": 696506.2360008623,
+              "cpu_us": 135.56914164418703
+            }
+          ]
+        }
+      }
+    },
+    "laravel": {
+      "framework": "Laravel 13",
+      "path": "/up",
+      "servers": {
+        "Phrust": {
+          "median": {
+            "rps": 25457.637,
+            "p50_ms": 2.467,
+            "p95_ms": 2.786,
+            "p99_ms": 3.093,
+            "pss_mib": 59.053,
+            "cycles_per_request": 873666.729,
+            "cpu_us": 169.327
+          },
+          "runs": [
+            {
+              "round": 1,
+              "requests": 254870,
+              "cycles": 222671439166,
+              "rps": 25477.2754513466,
+              "p50_ms": 2.466514,
+              "p95_ms": 2.75001,
+              "p99_ms": 2.995208,
+              "pss_mib": 58.994140625,
+              "cycles_per_request": 873666.7287872249,
+              "cpu_us": 169.30199709655906
+            },
+            {
+              "round": 2,
+              "requests": 255244,
+              "cycles": 222401025947,
+              "rps": 25512.615177079744,
+              "p50_ms": 2.458456,
+              "p95_ms": 2.77299,
+              "p99_ms": 3.046866,
+              "pss_mib": 59.029296875,
+              "cycles_per_request": 871327.1455822664,
+              "cpu_us": 168.8188556831894
+            },
+            {
+              "round": 3,
+              "requests": 254655,
+              "cycles": 222468970437,
+              "rps": 25457.637210178065,
+              "p50_ms": 2.463938,
+              "p95_ms": 2.786002,
+              "p99_ms": 3.093051,
+              "pss_mib": 59.052734375,
+              "cycles_per_request": 873609.2770100725,
+              "cpu_us": 169.32712886061537
+            },
+            {
+              "round": 4,
+              "requests": 243433,
+              "cycles": 218993270390,
+              "rps": 24335.794123186482,
+              "p50_ms": 2.529659,
+              "p95_ms": 3.070526,
+              "p99_ms": 3.863048,
+              "pss_mib": 59.072265625,
+              "cycles_per_request": 899603.8761794827,
+              "cpu_us": 174.38063039932965
+            },
+            {
+              "round": 5,
+              "requests": 252370,
+              "cycles": 222158532808,
+              "rps": 25227.39745100247,
+              "p50_ms": 2.480656,
+              "p95_ms": 2.821857,
+              "p99_ms": 3.124349,
+              "pss_mib": 59.076171875,
+              "cycles_per_request": 880288.9915917106,
+              "cpu_us": 170.62249871220826
+            }
+          ]
+        },
+        "FrankenPHP": {
+          "median": {
+            "rps": 24698.919,
+            "p50_ms": 2.523,
+            "p95_ms": 2.97,
+            "p99_ms": 3.345,
+            "pss_mib": 143.883,
+            "cycles_per_request": 975649.796,
+            "cpu_us": 189.661
+          },
+          "runs": [
+            {
+              "round": 1,
+              "requests": 247072,
+              "cycles": 241055746274,
+              "rps": 24698.919499525997,
+              "p50_ms": 2.523221,
+              "p95_ms": 2.970004,
+              "p99_ms": 3.33783,
+              "pss_mib": 143.16015625,
+              "cycles_per_request": 975649.7955009066,
+              "cpu_us": 189.66131330138583
+            },
+            {
+              "round": 2,
+              "requests": 247172,
+              "cycles": 240962051824,
+              "rps": 24706.662680016296,
+              "p50_ms": 2.518551,
+              "p95_ms": 2.959806,
+              "p99_ms": 3.356291,
+              "pss_mib": 144.71484375,
+              "cycles_per_request": 974876.0046607221,
+              "cpu_us": 189.5441231207418
+            },
+            {
+              "round": 3,
+              "requests": 243880,
+              "cycles": 239605301235,
+              "rps": 24379.663824978827,
+              "p50_ms": 2.536354,
+              "p95_ms": 3.067242,
+              "p99_ms": 4.052865,
+              "pss_mib": 143.6953125,
+              "cycles_per_request": 982472.1224987699,
+              "cpu_us": 191.03657536493358
+            },
+            {
+              "round": 4,
+              "requests": 248209,
+              "cycles": 241117139608,
+              "rps": 24811.722888055396,
+              "p50_ms": 2.514576,
+              "p95_ms": 2.93212,
+              "p99_ms": 3.279963,
+              "pss_mib": 143.8828125,
+              "cycles_per_request": 971427.8676760311,
+              "cpu_us": 188.91337542151982
+            },
+            {
+              "round": 5,
+              "requests": 245987,
+              "cycles": 241154510686,
+              "rps": 24588.827622592773,
+              "p50_ms": 2.534819,
+              "p95_ms": 2.979914,
+              "p99_ms": 3.344908,
+              "pss_mib": 144.734375,
+              "cycles_per_request": 980354.6963294809,
+              "cpu_us": 190.57917694837528
+            }
+          ]
+        }
+      }
+    }
+  }
+}

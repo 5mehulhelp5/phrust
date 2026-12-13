@@ -1,0 +1,13 @@
+[package]
+name = "phrust-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lmdb = "0.8"
+thiserror.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

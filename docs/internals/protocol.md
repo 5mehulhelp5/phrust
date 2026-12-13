@@ -12,6 +12,13 @@ is visible to PHP code.
 
 ## Framing
 
+Before each request the child sends a one-byte version acknowledgement
+(`3`). The master waits for this before sending work, so an expired request
+in the listener backlog cannot run later. In worker mode the child only
+acknowledges another request when PHP calls `phrust_handle_request()` again.
+Each frame uses this layout and has a 34 MiB payload limit.
+
+
 ```
 ┌────────────────┬──────────────────────────────┐
 │ 4-byte LE u32  │ postcard-encoded Frame       │
@@ -26,8 +33,7 @@ test. The codec is property-tested for round-trip equality in
 
 ## The crate performs no IO
 
-`phrust-proto` exposes `encode`, `decode`, `payload_len` and `HEADER_LEN`, and
-nothing else. It never touches a socket.
+`phrust-proto` defines the wire constants, frame types and codecs. It never touches a socket.
 
 This is deliberate. The child reads with blocking `std::io`, and the master reads
 with async tokio. If the codec owned its IO, one of the two would have to adopt
@@ -40,25 +46,20 @@ and makes the protocol exhaustively testable without a socket in sight.
 |---|---|---|
 | `Request(PhpRequest)` | master → child | Serve this request. |
 | `ResponseHead { status, headers }` | child → master | Status line and headers. |
-| `ResponseChunk(Vec<u8>)` | child → master | A piece of the body. Repeatable, so responses can stream. |
+| `ResponseChunk(Vec<u8>)` | child → master | A piece of the buffered body, capped at 32 MiB in total. |
 | `ResponseEnd { child_exiting }` | child → master | Response complete. |
 | `Fatal(String)` | child → master | PHP bailed out; the child is about to exit. |
 
-## The `child_exiting` handshake
+## Completion
 
-When a child reaches its `requests_per_child` limit, it must not simply
-disappear — the master would see a truncated stream and could not distinguish
-"orderly recycle" from "the interpreter crashed".
+The child batches the head, body and end frames in one write. The master
+requires `ResponseEnd` and keeps at most one exchange in flight per socket.
+After a complete response it returns the socket to the pool unless the
+child set `child_exiting`. The zygote replaces children on exit.
 
-Instead the child sets `child_exiting: true` on its final `ResponseEnd`. The
-master finishes serving that response normally and then knows not to reuse the
-connection. The zygote's `wait()` loop forks a replacement.
-
-This is the difference between a clean recycle and an incident, and it is one
-boolean.
-
-## Versioning
-
-`protocol_version()` is a compile-time constant. The master and its children are
-always the same binary, so a mismatch can only happen mid-upgrade; the constant
-exists so that case becomes a clear error rather than a corrupted frame stream.
+The pool rotates idle sockets in arrival order. If a socket has closed or
+the child has yet to acknowledge another request, the master discards that
+socket and looks for another ready child. A queued request can use a
+returned socket even while a replacement child is starting. Once the master
+starts sending a request, it never retries it. A timeout, malformed frame
+or missing final frame fails the exchange and discards the socket.

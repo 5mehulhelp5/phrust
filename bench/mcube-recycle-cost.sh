@@ -31,19 +31,13 @@ ROUNDS=${ROUNDS:-4}
 C=${C:-8}
 PORT=18298
 
-cleanup() {
-  pkill -9 -f "target/release/phrust" 2>/dev/null
-  # `wait` on the killed job, so bash does not print "Killed" for each arm, and
-  # so the port is actually free before the next arm binds it.
-  wait 2>/dev/null
-}
-trap cleanup EXIT
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 H1="Host: $HOSTHDR"
 H2="X-Forwarded-Proto: https"
 
 run() { # label  max_requests  [preboot]
-  cleanup; sleep 5
+  stop_benchmark_jobs; sleep 5
   local t0 t1
   t0=$(date +%s.%N)
   MCUBE_MAX_REQUESTS=$2 ./target/release/phrust serve --listen 127.0.0.1:$PORT \

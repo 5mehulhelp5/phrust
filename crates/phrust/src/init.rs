@@ -176,6 +176,14 @@ pub fn render_config(app: Application, root: &Path) -> String {
         ));
     }
 
+    out.push_str(
+        "# Optional main PHP configuration, relative to this file.\n\
+         # ini_file = \"php.ini\"\n\n\
+         # [php.directives]\n\
+         # memory_limit = \"512M\"\n\
+         # \"opcache.enable\" = true\n",
+    );
+
     let no_execute = app.no_execute();
     if !no_execute.is_empty() {
         let list = no_execute
@@ -205,17 +213,16 @@ pub fn render_config(app: Application, root: &Path) -> String {
         WorkerSupport::Proven => out.push_str(&format!(
             "# Worker mode: the application boots once and serves many requests.\n\
              # phrust's tests run {} this way and check that its own session and\n\
-             # authorization defences still hold. Uncomment both lines above and\n\
-             # below, then read docs/worker-mode.md for what it asks of your code.\n\
-             # mode = \"worker\"\n",
+             # authorization defences still hold. Uncomment worker above and\n\
+             # change the existing mode to \"worker\". See docs/worker-mode.md.\n",
             app.name()
         )),
         WorkerSupport::Untested => out.push_str(&format!(
             "# Worker mode: a {} worker script has been written next to this file,\n\
              # but nothing in phrust proves it against a real installation of your\n\
              # application. Try it, and check your own behaviour carefully before\n\
-             # trusting it. See docs/worker-mode.md.\n\
-             # mode = \"worker\"\n",
+             # trusting it. Uncomment worker above and change the existing mode\n\
+             # to \"worker\". See docs/worker-mode.md.\n",
             app.name()
         )),
         WorkerSupport::None if app == Application::WordPress => out.push_str(
@@ -421,8 +428,17 @@ mod tests {
             Application::Plain,
         ] {
             let rendered = render_config(app, &root);
-            let parsed = crate::config::Config::parse(&rendered)
-                .unwrap_or_else(|error| panic!("{} config rejected: {error}\n{rendered}", app.name()));
+            if worker_recipe(app).is_some() {
+                let enabled = rendered
+                    .replace("# worker = ", "worker = ")
+                    .replace("mode     = \"request-cycle\"", "mode     = \"worker\"");
+                let config = crate::config::Config::parse(&enabled).unwrap();
+                assert!(config.php.worker.is_some());
+                assert_eq!(config.pool.mode, phrust_zygote::Isolation::Worker);
+            }
+            let parsed = crate::config::Config::parse(&rendered).unwrap_or_else(|error| {
+                panic!("{} config rejected: {error}\n{rendered}", app.name())
+            });
             assert_eq!(
                 parsed.pool.mode,
                 phrust_zygote::Isolation::RequestCycle,
@@ -437,8 +453,8 @@ mod tests {
         // A recipe that does not call phrust_handle_request() is not a worker
         // script, and an include_str! of the wrong file would still compile.
         for app in [Application::Symfony, Application::Laravel] {
-            let (path, source) = worker_recipe(app)
-                .unwrap_or_else(|| panic!("{} claims a recipe", app.name()));
+            let (path, source) =
+                worker_recipe(app).unwrap_or_else(|| panic!("{} claims a recipe", app.name()));
             assert!(path.ends_with(".php"), "{}: {path}", app.name());
             assert!(
                 source.contains("phrust_handle_request"),
@@ -487,9 +503,16 @@ mod tests {
         std::fs::write(&config, "# edited\n").expect("edit");
         let error = run(Some(root.clone()), false).expect_err("must refuse");
         assert!(error.contains("--force"), "the error must say how: {error}");
-        assert_eq!(std::fs::read_to_string(&config).expect("read"), "# edited\n");
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("read"),
+            "# edited\n"
+        );
 
         run(Some(root.clone()), true).expect("forced run");
-        assert!(std::fs::read_to_string(&config).expect("read").contains("[pool]"));
+        assert!(
+            std::fs::read_to_string(&config)
+                .expect("read")
+                .contains("[pool]")
+        );
     }
 }

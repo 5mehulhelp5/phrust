@@ -1,0 +1,14 @@
+# Start Phrust from the website directory.
+[server]
+listen = "127.0.0.1:8080"
+request_timeout = 15
+shutdown_grace = 10
+
+[php]
+docroot = "public"
+worker = "worker.php"
+
+[pool]
+mode = "worker"
+children = 4
+requests_per_child = 5000

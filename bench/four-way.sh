@@ -25,9 +25,7 @@ WORKER=$PUB/phrust-worker.php
 PHRUST=./target/release/phrust
 [ -x "$PHRUST" ] || { echo "build phrust --release first: cargo build --release"; exit 1; }
 
-cleanup() { pkill -9 -f "target/release/phrust" 2>/dev/null; pkill -9 -f frankenphp 2>/dev/null; }
-trap cleanup EXIT
-cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 ready() { # port
   for _ in $(seq 120); do

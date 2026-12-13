@@ -1,0 +1,24 @@
+[Unit]
+Description=Phrust documentation website
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/srv/phrust.dev/current
+ExecStart=/srv/phrust.dev/current/bin/phrust serve --config phrust.toml --children 2 --status-listen 127.0.0.1:9090
+Environment=NO_COLOR=1
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=25
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+MemoryHigh=256M
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

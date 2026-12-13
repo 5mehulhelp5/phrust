@@ -1,0 +1,18 @@
+{
+    "name": "phrust/store",
+    "description": "Typed cache and framework adapters for the Phrust worker store",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "psr/simple-cache": "^3.0"
+    },
+    "suggest": {
+        "illuminate/cache": "Laravel cache store",
+        "illuminate/session": "Laravel session handler",
+        "symfony/cache": "Symfony PSR-6 bridge"
+    },
+    "autoload": {
+        "psr-4": { "Phrust\\": "src/" }
+    }
+}

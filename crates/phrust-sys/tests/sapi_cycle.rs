@@ -23,9 +23,16 @@ fn warm_heap_survives_a_sapi_cycle() {
 
     // Two cycles, because a bug that only shows on reuse would be missed by one.
     for round in 1..=2 {
-        phrust_sys::sapi_deactivate();
-        phrust_sys::sapi_activate();
-        phrust_sys::refresh_superglobals();
+        phrust_sys::begin_request(&phrust_sys::RequestInfo {
+            method: "GET".into(),
+            uri: "/".into(),
+            query: String::new(),
+            content_type: None,
+            cookies: None,
+            server_vars: Vec::new(),
+            body: Vec::new(),
+        })
+        .expect("SAPI cycle");
 
         phrust_sys::execute_file(&fixture("fixtures/cycle/check.php")).expect("check");
         let after = String::from_utf8(phrust_sys::take_output()).unwrap();

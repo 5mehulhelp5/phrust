@@ -30,13 +30,7 @@ C=${C:-8}
 REQ=${REQ:-/}
 MIN_BYTES=${MIN_BYTES:-50000}
 
-cleanup() {
-  pkill -9 -f "target/release/phrust" 2>/dev/null
-  pkill -9 -f "php-fpm" 2>/dev/null
-  pkill -9 -f "nginx" 2>/dev/null
-  wait 2>/dev/null
-}
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 # The store redirects http to its secure base URL, so every request has to
 # arrive looking like the one the store expects. Both servers get the same two

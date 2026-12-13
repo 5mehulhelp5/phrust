@@ -37,10 +37,16 @@ impl Interpreter {
     /// Must be called before any `fork()`. Repeated calls are safe and return
     /// the same handle; the ini overrides of later calls are ignored.
     pub fn boot(ini_overrides: &str) -> Result<&'static Interpreter, PhpError> {
-        if let Some(engine) = ENGINE.get() {
-            return Ok(engine);
-        }
-        phrust_sys::init(ini_overrides)?;
+        Self::boot_with_ini_file(ini_overrides, None)
+    }
+
+    /// Starts PHP with an optional main configuration file and startup
+    /// overrides. As with [`Self::boot`], only the first call configures PHP.
+    pub fn boot_with_ini_file(
+        ini_overrides: &str,
+        ini_file: Option<&Path>,
+    ) -> Result<&'static Interpreter, PhpError> {
+        phrust_sys::init_with_ini_file(ini_overrides, ini_file)?;
         Ok(ENGINE.get_or_init(|| Interpreter { _private: () }))
     }
 
@@ -55,6 +61,7 @@ impl Interpreter {
         Ok(Request {
             engine: self,
             active: true,
+            _thread: std::marker::PhantomData,
         })
     }
 }
@@ -65,6 +72,7 @@ pub struct Request<'a> {
     #[allow(dead_code)]
     engine: &'a Interpreter,
     active: bool,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl Request<'_> {

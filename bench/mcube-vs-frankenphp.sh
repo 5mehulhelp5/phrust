@@ -41,12 +41,7 @@ REQ=${REQ:-/}
 MIN_BYTES=${MIN_BYTES:-50000}
 B=/tmp/mcube-vs
 
-cleanup() {
-  pkill -9 -f "target/release/phrust" 2>/dev/null
-  pkill -9 -f frankenphp 2>/dev/null
-  wait 2>/dev/null
-}
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 rm -rf $B; mkdir -p $B || { echo "cannot create $B"; exit 1; }
 
 # Caddy writes a config autosave and TLS storage under $HOME/.config and

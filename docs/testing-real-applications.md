@@ -3,6 +3,11 @@
 phrust's own fixtures can only prove what they were written to prove. These
 tests point it at software nobody wrote for it.
 
+CI runs `bash tests/setup-apps.sh` in a disposable checkout before the Rust
+suite. It installs Symfony and Laravel, copies the fixtures and prepares
+their caches. The script refuses to overwrite an existing installation. The
+adapter tests replace files inside these apps, so use dedicated test copies.
+
 ## Symfony
 
 ### Setup
@@ -174,9 +179,11 @@ docker compose run --rm dev bash -c '
     --skip-email --allow-root'
 ```
 
-**Under `request-cycle` it works completely**: the homepage and single posts come
-back byte-for-byte stable across repeated requests, with no changes to
-WordPress and nothing asked of it.
+With the stock fixture on port 8085, run
+`python3 tests/wordpress.py target/release/phrust`. It alternates between
+the homepage and the default post, checks HTTP status and page content,
+compares their titles, and verifies that styles remain present on every
+request. The test uses request-cycle mode.
 
 **Under worker mode it does not**, and the failure is a quiet one — see
 [why there is no recipe](worker-mode.md#wordpress-why-there-is-no-recipe). The
@@ -215,7 +222,7 @@ That yields 2,046 products on the Luma theme. `bench/magento.sh` benchmarks it
 against FrankenPHP.
 
 ```bash
-docker compose run --rm dev cargo test -p phrust --test magento -- --test-threads=1
+docker compose run --rm dev cargo test -p phrust --test magento -- --ignored --test-threads=1
 ```
 
 | Property | How |

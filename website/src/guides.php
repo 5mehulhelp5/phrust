@@ -1,0 +1,96 @@
+<?php
+declare(strict_types=1);
+
+const DOCKER_BUILD = 'docker build -t phrust-dev -f docker/Dockerfile docker';
+const DOCKER_RUN = <<<'SH'
+docker run --rm --init -u "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8080:8080 -v "$PWD:/work" phrust-dev \
+  cargo run --locked --release -p phrust -- serve \
+  --listen 0.0.0.0:8080 --docroot fixtures/hello
+SH;
+const ZTS_BUILD = 'docker build -t phrust-dev-zts -f docker/Dockerfile.zts docker';
+const INSTALL = 'curl -fsSL https://phrust.dev/install.sh | sh';
+const CLI_START = "phrust init .\nphrust serve --config phrust.toml";
+const GUIDE_GROUPS = [
+    'Get started' => ['/docs','/docs/modes','/docs/frameworks'],
+    'Run an app' => ['/docs/workers','/docs/configuration','/docs/storage','/docs/deployment'],
+    'Verify' => ['/testing','/benchmarks','/agents'],
+    'Project' => ['/compare','/about'],
+];
+
+function guides(): array
+{
+    static $pages;
+    return $pages ??= require ROOT.'/data/guides.php';
+}
+
+// Blocks are prose, [language, code] or ['Table', rows] with a header row.
+// Backticks in prose are the only inline markup.
+function prose(string $text): string
+{
+    return preg_replace('/\x60([^\x60]+)\x60/', '<code>$1</code>', h($text));
+}
+
+function markdown(array $page): string
+{
+    $text = '# '.$page['title']."\n\n".$page['lead']."\n\n";
+    foreach ($page['sections'] as $blocks) {
+        $text .= '## '.array_shift($blocks)."\n\n";
+        foreach ($blocks as $block) {
+            if (is_string($block)) {
+                $text .= $block."\n\n";
+            } elseif ($block[0] === 'Table') {
+                foreach ($block[1] as $i=>$row) {
+                    $text .= '| '.implode(' | ', str_replace('|', '\\|', $row))." |\n";
+                    if ($i === 0) {
+                        $text .= '|'.str_repeat(' --- |', count($row))."\n";
+                    }
+                }
+                $text .= "\n";
+            } else {
+                [$language, $code] = $block;
+                $tag = match ($language) {
+                    'Shell' => 'bash', 'PHP' => 'php', 'TOML' => 'toml', 'Python' => 'python', 'nginx' => 'nginx', default => 'text',
+                };
+                $text .= "\x60\x60\x60".$tag."\n".$code."\n\x60\x60\x60\n\n";
+            }
+        }
+    }
+    foreach (($page['profiles'] ?? []) + $page['links'] as $url=>$label) {
+        $text .= '- ['.$label.']('.(str_starts_with($url, '/') ? ORIGIN : '').$url.")\n";
+    }
+    return $text;
+}
+
+function benchmarkMarkdown(array $report): string
+{
+    $text = "# Worker benchmarks\n\n{$report['date']} · PHP {$report['php']} · {$report['workers']} workers · {$report['connections']} connections · {$report['samples']} × {$report['seconds']} seconds. Median after warmup.\n\n";
+    $text .= $report['notes']."\n\n| Framework | Route | Server | Req/s | PSS MiB | Cycles/req | CPU µs/req | p50 ms | p95 ms | p99 ms |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n";
+    foreach ($report['routes'] as $route) {
+        foreach ($route['servers'] as $server=>$series) {
+            $m = $series['median'];
+            $text .= "| {$route['framework']} | {$route['path']} | $server | ".round($m['rps'])." | {$m['pss_mib']} | ".round($m['cycles_per_request'])." | {$m['cpu_us']} | {$m['p50_ms']} | {$m['p95_ms']} | {$m['p99_ms']} |\n";
+        }
+    }
+    return $text."\n[All rounds](".ORIGIN."/benchmarks.json) · [CSV](".ORIGIN."/benchmarks.csv)"
+        . " · [Lab notes](".$report['source'].")\n";
+}
+
+function agentIndex(array $guides, bool $full): string
+{
+    $text = "# Phrust\n\n> An open-source Rust HTTP/1.1 server with embedded PHP for Linux. Begin in request-cycle mode. Use worker mode only after testing application state across requests.\n\n";
+    $text .= "## Guides\n\n";
+    foreach ($guides as $url=>$guide) {
+        $text .= "- [{$guide['title']}](".ORIGIN.$url.".md) - {$guide['lead']}\n";
+    }
+    $text .= "\n## Measurements\n\n- [Method and medians](".ORIGIN."/benchmarks.md)\n- [Worker runs as JSON](".ORIGIN."/benchmarks.json)\n- [Worker runs as CSV](".ORIGIN."/benchmarks.csv)\n";
+    $text .= "\n## Reference\n\n- [Complete website guides](".ORIGIN."/llms-full.txt)\n";
+    $text .= "- [Source](".REPO.")\n- [Detailed project documentation](".REPO."/tree/HEAD/docs)\n";
+    if ($full) {
+        foreach ($guides as $guide) {
+            $text .= "\n---\n\n".markdown($guide);
+        }
+        $text .= "\n---\n\n".benchmarkMarkdown(report());
+    }
+    return $text;
+}

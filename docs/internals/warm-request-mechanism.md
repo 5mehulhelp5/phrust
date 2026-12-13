@@ -87,12 +87,18 @@ PHP reports *"Ignoring session_start() because a session is already active"*,
 disregards the incoming cookie entirely, and hands over the previous request's
 session. On a shop, customer 2 sees customer 1's cart.
 
-FrankenPHP's worker mode leaves this to the application. phrust fixes it in the
-runtime: at the end of every reused request the shim calls
-`session_write_close()` and then releases `PS(id)`, exactly as ext/session's own
-`php_rshutdown_session_globals()` does. Releasing `PS(id)` is the part that
-matters — without it the next `session_start()` resumes the stale id and ignores
-the cookie.
+Both runtimes handle session cleanup in native code. See
+[FrankenPHP's worker lifecycle](https://github.com/php/frankenphp/blob/v1.12.7/frankenphp.c#L450-L519)
+and [PHP's own session lifecycle](https://github.com/php/php-src/blob/php-8.5.9/ext/session/session.c#L111-L195).
+
+Phrust flushes active sessions after output handlers run, before the worker
+waits for more work. It also drops the session ID,
+the lazy-write snapshot, the engine reference and the global `$_SESSION` array.
+This includes the transition from bootstrap and requests that explicitly closed
+or aborted a session. A handler registered at bootstrap remains installed.
+If `session.auto_start` is enabled, the new cookies are in place before PHP
+opens the next session. Applications must still reset any data they kept in
+their own objects, static properties, references or globals.
 
 `crates/phrust-sys/tests/sessions.rs` is the regression guard, and it checks
 both halves: different sessions stay separate, **and** returning to an earlier

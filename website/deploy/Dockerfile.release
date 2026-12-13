@@ -1,0 +1,22 @@
+FROM debian:bookworm-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates pkg-config xz-utils libssl-dev libxml2-dev libsqlite3-dev \
+    libonig-dev zlib1g-dev liblzma-dev libicu-dev curl && apt-get clean
+COPY php-8.5.13.tar.xz /tmp/
+WORKDIR /tmp
+RUN echo "607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f  php-8.5.13.tar.xz" | sha256sum -c - \
+    && tar xf php-8.5.13.tar.xz && cd php-8.5.13 \
+    && CFLAGS="-O2 -fPIC" ./configure --prefix=/opt/phrust-php \
+       --enable-embed=static --enable-zts --disable-phpdbg --disable-cgi --disable-cli \
+       --disable-opcache-jit --enable-bcmath --enable-sockets --enable-mbstring \
+       --with-openssl --with-zlib --with-pdo-mysql=mysqlnd --with-mysqli=mysqlnd \
+    && make -j4 && make install
+ENV PHRUST_PHP_CONFIG=/opt/phrust-php/bin/php-config
+WORKDIR /work
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && mkdir -p /opt/static-src && cd /opt/static-src \
+    && apt-get install -y --no-install-recommends autoconf automake libtool && apt-get source libonig libxml2 \
+    && cd libonig-*/ && autoreconf -fi && ./configure --disable-shared --enable-static --prefix=/opt/static \
+    && make -j4 && make install \
+    && cd /opt/static-src/libxml2-*/ && autoreconf -fi && ./configure --disable-shared --enable-static --without-icu --without-lzma --without-python --prefix=/opt/static \
+    && make -j4 && make install

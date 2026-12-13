@@ -1,6 +1,7 @@
 #!/bin/bash
 # Head-to-head: nginx + php-fpm against phrust, same Magento, same worker count.
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 mkdir -p /tmp/nginx /tmp/fpm
 URL_FPM=http://localhost:8090/
 URL_PHR=http://localhost:8097/
@@ -65,18 +66,20 @@ fi
 
 # ── phrust, cold ──────────────────────────────────────────────────
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub \
-  --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+  --mode fork-per-request --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+phrust_pid=$!
 for i in $(seq 1 200); do curl -sf -o /dev/null $URL_PHR && break; sleep 0.5; done
 run_ab $URL_PHR "phrust (cold, fork per request)" phrust
-pkill -f "listen 0.0.0.0:8097"; sleep 2
+stop_benchmark_jobs "$phrust_pid"; sleep 2
 
 # ── phrust, warm ──────────────────────────────────────────────────
 target/release/phrust serve --listen 0.0.0.0:8097 --docroot apps/magento/pub --index index-warm.php \
-  --boot apps/magento/phrust-boot.php --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+  --boot apps/magento/phrust-boot.php --mode fork-per-request --children 4 --requests-per-child 1 >/dev/null 2>&1 &
+phrust_pid=$!
 for i in $(seq 1 200); do curl -sf -o /dev/null $URL_PHR && break; sleep 0.5; done
 run_ab $URL_PHR "phrust (warm zygote)" phrust
-pkill -f "listen 0.0.0.0:8097"
+stop_benchmark_jobs "$phrust_pid"
 
 echo
 echo "  sanity: fpm bytes=$(curl -s -o /dev/null -w %{size_download} $URL_FPM) code=$(curl -s -o /dev/null -w %{http_code} $URL_FPM)"
-pkill nginx; pkill php-fpm
+stop_benchmark_jobs

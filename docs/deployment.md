@@ -38,9 +38,8 @@ location / {
 `request-cycle` is the default and matches nginx + php-fpm. Start there, get the
 site running, and only then decide whether worker mode is worth what it asks.
 
-Worker mode is where the order-of-magnitude difference lives — measured at 7.4×
-nginx + php-fpm on Magento — and it is the only mode that asks the application
-to co-operate. See [worker mode](worker-mode.md).
+Worker mode requires the application to reset state between requests.
+Use request-cycle for Magento and WordPress. See [worker mode](worker-mode.md).
 
 ## Stopping, and why the grace matters
 
@@ -110,6 +109,7 @@ the operator and the scraper can reach it.
 
 | watch | because |
 |---|---|
+| `phrust_pool_live` | Children that have entered their accept loop, by pool. A required pool at zero fails readiness. |
 | `phrust_pool_busy` / `phrust_pool_children` | equal means saturated and requests are queueing. Nothing else can see this: by the time PHP runs, the waiting is over, so a request that queued four seconds looks instantaneous from inside the application. |
 | `phrust_zygote_restarts_total` | above zero means the application crashed and was replaced. An alert, not a dashboard. |
 | `phrust_request_failures_total` | dispatches that produced no response |
@@ -126,9 +126,17 @@ move, because queueing is invisible to the application.
 
 ## Sizing
 
-Concurrency equals child count: one child serves one request at a time, exactly
-like a static php-fpm pool. `children` is therefore your concurrency limit, and
-`children × memory_limit` is your worst case.
+Each pool serves one PHP request per child. PHP's `memory_limit` covers
+only part of the footprint. Allow for the master, all zygotes and children,
+extension allocations, socket buffers and temporary copies during IPC encoding
+and decoding. Measure whole-tree PSS and container peak memory with the
+uploads, dynamic downloads and slow readers your application expects.
+
+The master reserves up to 128 MiB of upload payload across the site, counting
+an unknown body length as 32 MiB. It reserves output capacity per pool of
+32 MiB per child plus 128 MiB for outstanding writes. These are payload
+budgets. Allocator overhead and temporary copies consume additional memory.
+Static downloads stream from disk. See [request limits](configuration.md#request-limits).
 
 Measured on Magento with a resident worker, Σ PSS: about 65 MB for one worker
 and 130 MB for eight, so roughly 12 MB per additional worker beyond the first.
@@ -165,20 +173,48 @@ where it belongs.
   Magento and WordPress; if you configured phrust by hand and your application
   accepts uploads, add it, because without it an upload that lands a `.php` in
   a writable directory is remote code execution.
-- **A worker that takes a PHP fatal keeps serving.** In the other modes the
-  child exits and is replaced; a resident worker holds the booted application,
-  so it does not. See
-  [the failure model](internals/failure-model.md#except-in-worker-mode-where-it-does-not-exit)
-  for what that costs and why `requests_per_child` matters more under `worker`.
+- **PHP fatals retire the child in every mode.** The next request can
+  incur a cold boot. See [the failure model](internals/failure-model.md#php-errors-and-worker-retirement).
 - **Linux only.** The design depends on `fork()` semantics.
+
+## Release and rollback
+
+1. Build both binaries from a reviewed revision with `cargo build --locked
+   --release -p phrust` in the matching PHP images. Record the revision,
+   PHP version, extension set, INI files and the checksum of each artifact.
+   `bash tests/source_release.sh` packages the committed revision under
+   `target/releases/`. For local verification, `--snapshot` also includes
+   working changes and new project source files. Review the manifest with
+   `tar tzf` before sharing a snapshot.
+2. Run `python3 tests/rollback.py PREVIOUS_ZTS CANDIDATE_ZTS` with two
+   compatible binaries. It uses a fresh temporary LMDB directory and
+   checks session continuity across two restarts, including a downgrade.
+   An in-memory store starts empty on a process restart. Plan for that
+   when routing users between instances.
+3. Start the candidate on a separate private address. Confirm `/ready`,
+   exercise dynamic pages, check errors, deadlines, memory and queueing,
+   and gradually increase traffic. Keep the previous binary and its own
+   configuration available until the observation period ends.
+4. If the checks fail, stop sending new traffic to the candidate, route
+   traffic to the healthy previous version and drain the candidate with
+   SIGTERM. Confirm readiness and application behavior again. Rehearse
+   schema and session serialization changes separately. The rollback
+   test covers Phrust's storage format only.
 
 ## Before you put a customer on it
 
-- Run [`bench/soak.sh`](../bench/soak.sh) against *your* application for hours,
-  not minutes. A leak of a few kilobytes a request is invisible for an hour and
-  fatal overnight. The shipped configuration has been soaked for three hours at
-  ~1200 req/s with no leak and no state escaping a request boundary; your
-  application is not that application.
+Run a multi-hour soak with your own traffic mix before deployment.
+[`bench/soak.sh`](../bench/soak.sh) uses the MCube workload and its diagnostic
+headers by default. To exercise a different worker, set `DOCROOT` and
+`WORKER_SCRIPT`. Choose a stable page for `PAGE_PATH`. This profile checks
+status, title, minimum size and whole-tree memory. Check application-specific
+state separately.
+
+```bash
+DOCROOT=/srv/app/public WORKER_SCRIPT=/srv/app/public/phrust-worker.php \
+  PAGE_PATH=/ PREBOOT=false MIN_BYTES=100 HOURS=4 bash bench/soak.sh
+```
+
 - Check the application's own log during the soak, not only response codes. A
   resident application fails by degrading quietly: WordPress under worker mode
   returned HTTP 200 with the correct page title and silently missing

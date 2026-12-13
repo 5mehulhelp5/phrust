@@ -36,45 +36,60 @@ if ! cargo build --release -p phrust >/dev/null 2>&1; then
   echo "ABORT: cannot build the release binary; refusing to measure a stale one."
   exit 1
 fi
-ROOT=${MCUBE_ROOT:-/mcube}
-PUB=$ROOT/pub
-HOSTHDR=${MCUBE_HOST:-mcube.test}
+# Default to the original MCube checks. Supplying a document root
+# selects a generic worker workload without MCube-specific diagnostics.
+if [[ -n ${DOCROOT:-} ]]; then
+  profile=generic
+  PUB=$DOCROOT
+  WORKER_SCRIPT=${WORKER_SCRIPT:?Set WORKER_SCRIPT to your PHP worker}
+  INDEX=${INDEX:-index.php}
+  HOSTHDR=${HOSTHDR:-localhost}
+  MIN_BYTES=${MIN_BYTES:-1}
+else
+  profile=mcube
+  PUB=${MCUBE_ROOT:-/mcube}/pub
+  WORKER_SCRIPT=/work/docs/fixtures/mcube/phrust-worker.php
+  INDEX=mcube.php
+  HOSTHDR=${MCUBE_HOST:-mcube.test}
+  MIN_BYTES=${MIN_BYTES:-50000}
+fi
+PAGE_PATH=${PAGE_PATH:-/}
 WORKERS=${WORKERS:-4}
 HOURS=${HOURS:-4}
 SLICE=${SLICE:-30}          # seconds of load per sample
 C=${C:-8}
-MIN_BYTES=${MIN_BYTES:-50000}
 PREBOOT=${PREBOOT:-true}
 OUT=${OUT:-/tmp/phrust-soak.tsv}
 LOG=${LOG:-/tmp/phrust-soak.log}
 
-cleanup() { pkill -9 -f "target/release/phrust" 2>/dev/null; wait 2>/dev/null; }
-trap cleanup EXIT; cleanup; sleep 2
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 H1="Host: $HOSTHDR"
 H2="X-Forwarded-Proto: https"
-PORT=18320
+PORT=${PORT:-18320}
 
 pss_mb() {
-python3 - <<'PY'
-import os
+python3 - "$master" <<'PY'
+from pathlib import Path
+import sys
+pending = [sys.argv[1]]
 total = 0
-for pid in os.listdir("/proc"):
-    if not pid.isdigit():
-        continue
+while pending:
+    proc = Path("/proc") / pending.pop()
     try:
-        if b"release/phrust" not in open(f"/proc/{pid}/cmdline", "rb").read():
-            continue
-        roll = open(f"/proc/{pid}/smaps_rollup").read()
+        for children in proc.glob("task/*/children"):
+            pending.extend(children.read_text().split())
+        roll = (proc / "smaps_rollup").read_text()
     except OSError:
         continue
-    total += sum(int(l.split()[1]) for l in roll.splitlines() if l.startswith("Pss:"))
+    total += sum(int(line.split()[1]) for line in roll.splitlines() if line.startswith("Pss:"))
 print(total // 1024)
+
 PY
 }
 
 hdr() { # header-name
-  curl -s -m 30 -H "$H1" -H "$H2" -D - -o /dev/null "http://127.0.0.1:$PORT/" |
+  curl -s -m 30 -H "$H1" -H "$H2" -D - -o /dev/null "http://127.0.0.1:$PORT$PAGE_PATH" |
     awk -F': ' -v k="$1" 'tolower($1)==k {gsub(/\r/,"",$2); print $2}'
 }
 
@@ -88,18 +103,20 @@ page() { # path -> "status|bytes|title"
 }
 
 ./target/release/phrust serve --listen 127.0.0.1:$PORT \
-  --worker /work/docs/fixtures/mcube/phrust-worker.php \
-  --docroot "$PUB" --index mcube.php --children "$WORKERS" --mode worker \
+  --worker "$WORKER_SCRIPT" \
+  --docroot "$PUB" --index "$INDEX" --children "$WORKERS" --mode worker \
   --preboot "$PREBOOT" >"$LOG" 2>&1 &
+master=$!
 
 for _ in $(seq 300); do
-  [ "$(curl -s -m 5 -H "$H1" -H "$H2" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")" = 200 ] && break
+  kill -0 "$master" 2>/dev/null || { tail -20 "$LOG"; exit 1; }
+  [ "$(curl -s -m 5 -H "$H1" -H "$H2" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT$PAGE_PATH")" = 200 ] && break
   sleep 1
 done
 
 # A baseline every later sample is compared against, so "it changed" is a fact
 # rather than a recollection.
-IFS='|' read -r base_status base_bytes base_title <<< "$(page /)"
+IFS='|' read -r base_status base_bytes base_title <<< "$(page "$PAGE_PATH")"
 if [ "$base_status" != 200 ] || [ "$base_bytes" -lt "$MIN_BYTES" ]; then
   echo "ABORT: baseline served HTTP $base_status / $base_bytes bytes"
   tail -20 "$LOG"
@@ -107,38 +124,56 @@ if [ "$base_status" != 200 ] || [ "$base_bytes" -lt "$MIN_BYTES" ]; then
 fi
 
 printf 'elapsed_s\trps\tunreset\ttracked\tphp_mb\tpss_mb\tserved\tbytes\n' > "$OUT"
-echo "=== soak: ${HOURS}h, $WORKERS workers, preboot=$PREBOOT ==="
+echo "=== $profile soak, $WORKERS workers, preboot=$PREBOOT ==="
 echo "  baseline: $base_bytes bytes, title '$base_title'"
 echo "  writing $OUT"
 printf '  %-9s %9s %8s %8s %8s %8s %9s\n' elapsed rps unreset tracked php_MB pss_MB served
 
 started=$SECONDS
-deadline=$(( SECONDS + HOURS * 3600 ))
+deadline=$(( SECONDS + ${DURATION_SECONDS:-$(( HOURS * 3600 ))} ))
 worst_unreset=0
 samples=0
 misses=0
 
 while [ "$SECONDS" -lt "$deadline" ]; do
   rps=$(./bench/bin/oha -z "${SLICE}s" -c "$C" --no-tui -H "$H1" -H "$H2" \
-    "http://127.0.0.1:$PORT/" 2>/dev/null | awk '/Requests\/sec/ {print $2}')
+    "http://127.0.0.1:$PORT$PAGE_PATH" 2>/dev/null | awk '/Requests\/sec/ {print $2}')
 
-  unreset=$(hdr x-mcube-unreset)
-  tracked=$(hdr x-mcube-tracked)
-  php_mb=$(( $(hdr x-mcube-memory) / 1048576 ))
-  served=$(hdr x-mcube-served)
+  [[ -n "$rps" ]] || { echo "No load measurement from oha"; exit 1; }
+  kill -0 "$master" 2>/dev/null || { echo "Master exited"; exit 1; }
+  unreset= tracked= php_mb=? served=
+  if [[ $profile == mcube ]]; then
+    unreset=$(hdr x-mcube-unreset)
+    tracked=$(hdr x-mcube-tracked)
+    php_bytes=$(hdr x-mcube-memory)
+    php_mb=$(( ${php_bytes:-0} / 1048576 ))
+    served=$(hdr x-mcube-served)
+  fi
   pss=$(pss_mb)
   elapsed=$(( SECONDS - started ))
   samples=$(( samples + 1 ))
 
   # Correctness, after the load rather than before it.
-  IFS='|' read -r st by ti <<< "$(page /)"
-  IFS='|' read -r lst lby lti <<< "$(page /customer/account/login/)"
-  IFS='|' read -r mst mby mti <<< "$(page /no-such-page-xyz)"
-
+  IFS='|' read -r st by ti <<< "$(page "$PAGE_PATH")"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$elapsed" "$rps" "${unreset:-?}" "${tracked:-?}" "$php_mb" "$pss" "${served:-?}" "$by" >> "$OUT"
   printf '  %-9s %9s %8s %8s %8s %8s %9s\n' \
     "${elapsed}s" "$rps" "${unreset:-?}" "${tracked:-?}" "$php_mb" "$pss" "${served:-?}"
+
+  if [ "$st" != 200 ] || [ "$by" -lt "$MIN_BYTES" ] || [ "$ti" != "$base_title" ]; then
+    echo "  ABORT at ${elapsed}s: home became HTTP $st / $by bytes / '$ti'"
+    echo "  (baseline was $base_status / $base_bytes / '$base_title')"
+    exit 1
+  fi
+  if [[ $profile == generic ]]; then
+    if grep -Eq 'PHP Fatal error|worker script failed|exceeded the response' "$LOG"; then
+      echo "Worker errors in $LOG"
+      exit 1
+    fi
+    continue
+  fi
+  IFS='|' read -r lst lby lti <<< "$(page /customer/account/login/)"
+  IFS='|' read -r mst mby mti <<< "$(page /no-such-page-xyz)"
 
   # "Could not read it" is not "read a bad value". Conflating them aborts a
   # clean run on a sample taken while a worker was recycling — which is exactly
@@ -175,11 +210,6 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   fi
   errors_seen=$errors
 
-  if [ "$st" != 200 ] || [ "$by" -lt "$MIN_BYTES" ] || [ "$ti" != "$base_title" ]; then
-    echo "  ABORT at ${elapsed}s: home became HTTP $st / $by bytes / '$ti'"
-    echo "  (baseline was $base_status / $base_bytes / '$base_title')"
-    exit 1
-  fi
   if [ "$lti" = "$ti" ] || [ "$mst" != 404 ]; then
     echo "  ABORT at ${elapsed}s: routing degraded — login title '$lti' against"
     echo "  home '$ti', missing page returned $mst rather than 404."
@@ -188,7 +218,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 
 echo
-echo "=== survived ${HOURS}h over $samples samples ==="
+echo "=== completed $((SECONDS-started))s over $samples samples ==="
 awk -F'\t' 'BEGIN { wu = 0 } NR>1 {
   n++; rps[n]=$2; if ($6+0>maxpss) maxpss=$6; if (minpss==0||$6+0<minpss) minpss=$6
   if (n==1) firstpss=$6
@@ -198,7 +228,7 @@ END {
   asort(rps)
   printf "  rps      median %.0f   min %.0f   max %.0f\n", rps[int(n/2)+1], rps[1], rps[n]
   printf "  pss MB   first %s   last %s   min %s   max %s\n", firstpss, lastpss, minpss, maxpss
-  printf "  unreset  worst %s\n", wu
+  if ($3 != "?") printf "  unreset  worst %s\n", wu
   printf "  A last PSS materially above the first is a leak the run was long\n"
   printf "  enough to see. Compare against the spread, not against zero.\n"
 }' "$OUT"

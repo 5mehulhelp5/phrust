@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/phrust-proto", "crates/phrust-sys", "crates/phrust-php", "crates/phrust-zygote", "crates/phrust-routing", "crates/phrust-master", "crates/phrust"]
+members = ["crates/phrust-store", "crates/phrust-proto", "crates/phrust-sys", "crates/phrust-php", "crates/phrust-zygote", "crates/phrust-routing", "crates/phrust-master", "crates/phrust"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0-rc1"
 edition = "2024"
 license = "MIT"
 

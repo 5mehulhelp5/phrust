@@ -80,7 +80,13 @@ impl Server {
 fn get_at(port: u16, path: &str) -> (u16, String) {
     let output = std::process::Command::new("curl")
         .args([
-            "-s", "-g", "--path-as-is", "--max-time", "20", "-w", "\n%{http_code}",
+            "-s",
+            "-g",
+            "--path-as-is",
+            "--max-time",
+            "20",
+            "-w",
+            "\n%{http_code}",
             &format!("http://127.0.0.1:{port}{path}"),
         ])
         .output()
@@ -129,7 +135,9 @@ fn a_document_root_serves_scripts_static_files_and_pretty_urls() {
     assert_eq!(status, 200);
     assert!(body.contains("#c2542a"), "static file body wrong: {body:?}");
     assert!(
-        server.headers("/assets/style.css").contains("content-type: text/css"),
+        server
+            .headers("/assets/style.css")
+            .contains("content-type: text/css"),
         "static files need a correct content type"
     );
 }
@@ -158,7 +166,6 @@ fn nothing_outside_the_document_root_is_reachable() {
         );
     }
 }
-
 
 #[test]
 fn discovery_can_be_turned_off_in_the_configuration_file() {
@@ -296,7 +303,10 @@ fn php_in_a_no_execute_directory_is_not_run_end_to_end() {
         !body.contains("<?php"),
         "the source must not be served either: {body:?}"
     );
-    assert_eq!(front_status, 200, "the rest of the site must still work: {front:?}");
+    assert_eq!(
+        front_status, 200,
+        "the rest of the site must still work: {front:?}"
+    );
     assert!(front.contains("front"), "{front:?}");
 }
 
@@ -345,7 +355,10 @@ fn a_static_file_larger_than_one_chunk_is_served_intact() {
         content.len(),
         "the streamed file was a different length than the file on disk"
     );
-    assert!(body == content, "the streamed bytes differ from the file on disk");
+    assert!(
+        body == content,
+        "the streamed bytes differ from the file on disk"
+    );
 }
 
 #[test]

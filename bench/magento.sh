@@ -40,13 +40,7 @@ JIT=${JIT:-tracing}
 FP_INI=${FP_INI:-shared}
 BENCH=/tmp/mage-bench
 
-cleanup() {
-  pkill -9 -f "target/release/phrust" 2>/dev/null
-  pkill -9 -f frankenphp 2>/dev/null
-  pkill -9 -f "php-fpm" 2>/dev/null
-  pkill -9 -f "nginx" 2>/dev/null
-}
-trap cleanup EXIT; cleanup; sleep 1
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 
 rm -rf $BENCH; mkdir -p $BENCH/conf.d $BENCH/nginx $BENCH/fpm
 
@@ -199,7 +193,7 @@ printf("php=%s ext=%d opcache=%s/%sMB vt=%s jit=%s ostat=%s scripts=%d hits=%d",
     $st['opcache_statistics']['num_cached_scripts'] ?? -1,
     $st['opcache_statistics']['hits'] ?? -1);
 EOF
-trap 'cleanup; rm -f $PUB/phrust-bench-ini.php' EXIT
+trap 'stop_benchmark_jobs; rm -f $PUB/phrust-bench-ini.php' EXIT
 
 for p in "${PORTS[@]}"; do
   for _ in $(seq 200); do

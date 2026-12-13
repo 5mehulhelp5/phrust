@@ -35,13 +35,14 @@ worker on any server, phrust included — see
 | workload | result | measured |
 |---|---|---|
 | Worker mode against phrust's own `request-cycle` — same binary, only the isolation model differs | Symfony **2.7×**, Laravel **2.8×** | [per framework](#worker-mode-against-request-cycle-per-framework) |
-| phrust worker against FrankenPHP worker, same worker script | FrankenPHP **1.2–1.4× ahead** (Symfony 50,400 against 35,400; Laravel 24,400 against 20,000) | [four-way](#phrust-against-frankenphp) |
+| In-process worker, four PHP threads | Shared dispatch and request preparation improved Phrust throughput by 14.6% on Symfony and 12.5% on Laravel | [matched PHP builds](#in-process-workers-on-php-859) |
+| Session cleanup, optional storage | With the store off, the framework medians changed by less than 0.5% in both directions. | [worker and storage workloads](#2026-12-13-worker-session-cleanup-and-shared-storage) |
+| Process-isolated phrust worker against FrankenPHP worker, same worker script | FrankenPHP **1.2–1.4× ahead** (Symfony 50,400 against 35,400; Laravel 24,400 against 20,000) | [four-way](#phrust-against-frankenphp) |
 | `pool.direct` against the master relay, Symfony | **1.8×** (19,900 → 36,200); FrankenPHP 49,500, so 1.37× ahead of direct | [direct mode](#direct-mode-children-accept-their-own-connections) |
 
-The deficit against FrankenPHP is a roughly fixed per-request cost. It decides
-the benchmark when the server is the bottleneck, and disappears when the
-application is — which is why the same comparison on a real Magento page is a
-tie.
+The in-process comparison uses the same PHP patch version on both servers.
+The earlier process-isolated comparisons used different server configurations.
+Use the paired results within each experiment when comparing servers.
 
 ### Memory
 
@@ -1098,3 +1099,246 @@ one you cannot.
   ranges are disjoint; the memory figures are single runs per point.
 - The "no recycling" ceiling arm aborted on a port that had not been released,
   so the upper bound is not measured here.
+
+## In-process workers on PHP 8.5.9
+
+On 12 December 2026, we compared Phrust before and after the shared
+queue and PHP request changes with FrankenPHP 1.12.7. Both Phrust
+executables linked to the same ZTS library. All three builds reported PHP
+8.5.9 ZTS. Phrust loaded 36 extensions and FrankenPHP loaded 78. OPcache
+was enabled with 256 MiB and timestamp checks off. JIT was off.
+
+All three used the same worker script per application, four PHP workers,
+production caches and 64 persistent HTTP/1.1 connections. FrankenPHP had
+five configured PHP threads. On an Intel Core Ultra 7 265K we pinned the
+servers to CPUs 0–7 and oha 1.14.0 to CPUs 8–19. We warmed each server,
+then loaded one server at a time in rotating order over loopback without
+compression. The table shows median requests per second from five
+15-second rounds.
+
+| Route | Phrust before | Phrust updated | FrankenPHP |
+|---|---:|---:|---:|
+| Symfony 7.4.26 `/whoami` | 32,145 | 36,854 | 35,763 |
+| Laravel 13.46.0 `/up` | 22,142 | 24,911 | 24,356 |
+
+All 13,173,375 timed requests returned HTTP 200. We checked normalized
+response samples and worker boot IDs before and after each series. Phrust's
+median p99 latency dropped from 2.73 to 2.26 ms on Symfony and from 3.89
+to 3.34 ms on Laravel. Both endpoints are lightweight. The small differences
+between servers should be checked on the actual deployment workload.
+
+### Confirmation after the resource fixes
+
+After correcting request input cleanup and persistent connection teardown,
+we repeated the comparison with the final build and FrankenPHP. The same
+routes, PHP version, workers and connections ran for three 10-second
+rounds per server. All 3,738,185 timed responses returned HTTP 200.
+
+| Route | Phrust req/s | FrankenPHP req/s | Phrust p99 | FrankenPHP p99 |
+|---|---:|---:|---:|---:|
+| Symfony | 37,806 | 36,277 | 2.13 ms | 2.42 ms |
+| Laravel | 25,652 | 24,937 | 3.01 ms | 3.27 ms |
+
+This confirmation used two resident servers. The five-round series used
+three. Compare within each series. The two sets of measurements do not
+isolate the performance effect of resource cleanup.
+
+## 2026-12-13 worker session cleanup and shared storage
+
+These measurements distinguish the cost of the new lifecycle on an ordinary
+framework route from the cost of actually using a store. They describe this
+host and these fixtures. The store is opt-in. The [operator guide](shared-store.md)
+covers its scope, session locking and limits.
+
+### Framework routes with the store disabled
+
+Same machine, PHP 8.5.9 ZTS, four PHP workers, 64 persistent HTTP/1.1 connections.
+The server used CPUs 0–7 and the client used CPUs 8–19 on loopback. Server
+order rotated each round. Each value is the median of five 10-second runs after
+warm-up. Each run checked response sizes, status codes and client errors.
+Before and after the run, the harness checked normalized bodies and worker
+identities. Separate runtime probes confirmed four warmed threads, OPcache
+on and JIT off. FrankenPHP 1.12.7 loaded 78 extensions and Phrust loaded 36,
+so matching PHP versions still leaves differences between the builds.
+
+| Route | Before req/s | After req/s | FrankenPHP req/s | After vs before | After vs FrankenPHP |
+|---|---:|---:|---:|---:|---:|
+| Symfony 7.4 `/whoami` | 37,104 | 37,004 | 35,707 | −0.27% | +3.63% |
+| Laravel 13 `/up` | 25,191 | 25,307 | 24,460 | +0.46% | +3.46% |
+
+| Route | Before p95 | After p95 | FrankenPHP p95 | Before PSS | After PSS |
+|---|---:|---:|---:|---:|---:|
+| Symfony | 1.964 ms | 1.966 ms | 2.119 ms | 66.36 MiB | 66.29 MiB |
+| Laravel | 2.860 ms | 2.819 ms | 2.970 ms | 55.44 MiB | 55.41 MiB |
+
+All 9,250,438 measured responses succeeded. Before and after throughput ranges
+overlapped for each application. The small differences are within run-to-run
+variation. Neither route starts a session or calls the cache. PSS is a snapshot
+of proportional resident memory during the test. Longer soak testing is
+needed to characterize growth.
+
+### Shared data workloads
+
+`bench/store_bench.py` measures HTTP requests including routing and PHP.
+Each session request picks one of 1,000 synthetic IDs, opens the session,
+increments a counter and explicitly closes it. Garbage collection by PHP
+and strict ID validation are disabled in this synthetic fixture. Each cache
+request fetches one warmed 1 KiB string and checks its length and last byte.
+Redis 7.4.11 runs on loopback with persistent worker connections through
+phpredis 6.3.0. APCu is 5.1.28. LMDB uses its synchronous defaults.
+
+Each column uses four PHP workers, 64 persistent connections and the same CPU
+sets as the framework run. The two groups were measured separately on the
+same Intel Core Ultra 7 265K. Values are medians of three five-second samples
+with rotating order after warm-up. The second group sets
+`TOKIO_WORKER_THREADS=4` for Phrust and checks a sample of session values
+outside the timed runs. The first uses the normal one-thread HTTP runtime
+for four PHP workers. FrankenPHP runs unchanged in each group.
+
+| HTTP workload | Default req/s | Default p95 | Four HTTP threads req/s | Four HTTP threads p95 |
+|---|---:|---:|---:|---:|
+| Phrust file sessions | 91,739 | 0.860 ms | 251,508 | 0.314 ms |
+| Phrust memory sessions | 93,297 | 0.863 ms | 248,898 | 0.343 ms |
+| Phrust LMDB sessions | 3,740 | 18.330 ms | 3,718 | 18.741 ms |
+| FrankenPHP file sessions | 210,382 | 0.661 ms | 208,678 | 0.661 ms |
+| Phrust memory hit | 103,101 | 0.783 ms | 278,002 | 0.340 ms |
+| Phrust LMDB hit | 102,726 | 0.787 ms | 278,050 | 0.337 ms |
+| Phrust APCu hit | 103,467 | 0.786 ms | 278,425 | 0.338 ms |
+| Phrust Redis hit | 103,760 | 0.752 ms | 188,175 | 0.464 ms |
+
+All 38,012,070 measured requests returned HTTP 200 and the expected payload
+length. On these short handlers the default HTTP runtime limits throughput.
+Four HTTP threads make Phrust file and memory sessions competitive with
+FrankenPHP files. This is a configuration effect. Files and memory have
+similar throughput here. A warm LMDB read also performs well, while a
+synchronous LMDB commit on each session update is much slower. PHP file
+writes, in-memory writes and LMDB commits have different persistence costs.
+
+For very small handlers, try the following on a host with spare CPU and
+compare with the default on your own workload.
+
+```bash
+TOKIO_WORKER_THREADS=4 phrust serve --config /etc/phrust.toml
+```
+
+These comparisons use the initial store build. Two later changes added the
+atomic cache touch operation and a startup check for an unconfigured session
+store. Neither operation runs on these measured routes.
+
+### Confirmation on the final binary
+
+A separate run compared both HTTP thread counts on the final build and
+repeated the pre-change and FrankenPHP controls. We kept four PHP workers
+and 64 connections, with three six-second samples per route and configuration.
+
+| Route | Before req/s | Final default req/s | Final with four HTTP threads req/s | FrankenPHP req/s |
+|---|---:|---:|---:|---:|
+| Symfony | 36,705 | 37,370 | 37,592 | 36,288 |
+| Laravel | 25,439 | 24,763 | 25,459 | 24,487 |
+
+These 4,468,767 requests also passed the HTTP checks. On Laravel the shorter
+default run was 2.7% below the control. Its individual samples ranged from
+24,285 to 25,726 req/s. Four HTTP threads recovered that difference on
+this host. The server keeps its existing default to avoid assuming that
+all deployments have spare cores. Recheck both throughput and tail latency
+before selecting the thread count.
+
+A separate PHP 8.5.13 ZTS regression kept one worker alive for 4,200 requests.
+It updated the same 8 KiB session and rewrote a single cache key each time.
+At requests 200 and 4,200, PHP reported 456,096 bytes in use and one open
+resource. The process showed 6,752 KiB anonymous PSS at both checkpoints.
+This checks repeated replacement of a fixed working set. It does not cover
+growing key sets, arbitrary application state or long-term production traffic.
+
+## 2026-12-13 production hardening
+
+For this comparison both binaries used PHP 8.5.13 ZTS on the same host.
+The control was built from the working tree immediately before the hardening
+changes. Each workload used four PHP workers, 64 persistent connections,
+server CPUs 0–7 and client CPUs 8–19. The values are medians of three
+five-second samples per build after warmup. The storage harness used four
+HTTP threads and the container's local disk for LMDB. The two builds ran
+in separate passes with workload order rotated within each pass.
+
+| Storage workload | Before req/s | After req/s | Before p95 | After p95 |
+|---|---:|---:|---:|---:|
+| LMDB session update | 3,826 | 7,147 | 17.598 ms | 10.387 ms |
+| Memory session update | 247,279 | 246,056 | 0.355 ms | 0.357 ms |
+| PHP file session update | 155,403 | 164,181 | 0.537 ms | 0.495 ms |
+| Memory cache hit | 273,874 | 275,079 | 0.342 ms | 0.340 ms |
+| LMDB cache hit | 274,500 | 275,165 | 0.339 ms | 0.342 ms |
+
+The two storage passes checked HTTP status and response length for
+28,802,341 measured requests. Grouping pending LMDB writes raised median
+throughput by 86.8% with synchronous commits. The gain depends on storage
+latency and concurrent writers sharing the same process. Individual
+workers in separate processes still commit independently. Repeat the
+[performance gate](shared-store.md#stability-and-performance-checks) on
+the target volume before choosing a backend.
+
+A separate three-minute mixed test completed 2,885,311 requests with
+eight clients, four PHP threads, a recycle every 5,000 requests and
+2,883,678 cache evictions. The atomic counter and per-session sequences
+matched. Anonymous PSS measured 12,372 KiB after 18 seconds and 12,636 KiB
+at the end. See the [rapid recycling test](internals/memory.md#why-thread-attachment-matters)
+for a separate check of repeated worker restarts. A multi-hour run on a
+representative application remains part of deployment validation.
+
+For the store-disabled check we used the default HTTP runtime and
+alternated the two Phrust binaries within each round. Both used PHP
+8.5.13 ZTS with OPcache enabled and JIT disabled. Normalized response
+bodies matched and all four workers stayed booted on each route.
+
+| Route | Before req/s | After req/s | Change |
+|---|---:|---:|---:|
+| Symfony `/whoami` | 35,791 | 35,663 | −0.36% |
+| Laravel `/up` | 25,290 | 24,874 | −1.64% |
+
+Both medians were slightly lower. These short runs establish the size of
+the observed difference. Repeat longer runs on the target hardware to
+decide whether the difference is persistent.
+
+## 2026-12-13 RC1 worker performance
+
+Phrust 1.0.0-rc1 ran with four in-process PHP threads. FrankenPHP 1.12.7
+ran with four PHP workers. The tests used PHP 8.5.9 ZTS on both servers
+to match the PHP version bundled with this FrankenPHP build. The Phrust
+installer ships a separate PHP 8.5.13 ZTS build.
+
+| Route | Server | Req/s | p95 ms | PSS MiB | Cycles/req | CPU µs/req |
+|---|---|---:|---:|---:|---:|---:|
+| Symfony 7.4 `/whoami` | Phrust | 37,663 | 1.909 | 69.8 | 607,885 | 118.0 |
+| Symfony 7.4 `/whoami` | FrankenPHP | 36,172 | 2.100 | 154.9 | 696,506 | 135.6 |
+| Laravel 13 `/up` | Phrust | 25,458 | 2.786 | 59.1 | 873,667 | 169.3 |
+| Laravel 13 `/up` | FrankenPHP | 24,699 | 2.970 | 143.9 | 975,650 | 189.7 |
+
+Each column shows the median of five 10-second runs after warmup. We
+alternated the order of the servers within each round. The servers ran on
+CPUs 0–7 of an Intel Core Ultra 7 265K. The load generator ran on CPUs 8–19
+using 64 persistent connections over HTTP/1.1 loopback. OPcache was enabled
+with 256 MiB, timestamp validation off and JIT disabled. There were
+6,180,750 successful responses across the 20 measured runs, with no client
+errors. We checked normalized response bodies and worker boot IDs before
+and after load. Both routes skip sessions and the shared store.
+
+For each run, attach Linux perf to the server process, including its
+threads. Start the counter before starting the client and stop it as soon
+as the client exits. On this hybrid Intel CPU the event was
+`perf stat -e cpu_core/cycles/ -p "$server_pid"`. The recorded counter ran
+100% of the time in each sample. Divide total cycles by successful responses.
+CPU time uses the change in process user and system ticks from
+`/proc/PID/stat`, converted to microseconds and divided by responses. Both
+measurements exclude the client. Memory uses `Pss` from
+`/proc/PID/smaps_rollup` immediately after each run. PSS apportions shared
+pages between processes. Peak memory and long-term growth need separate tests.
+
+Phrust served 4.1% more requests per second on Symfony and 3.1% more on
+Laravel. It used 12.7% and 10.5% fewer cycles per request, respectively.
+These comparisons reflect the tested builds. Phrust loaded 36 PHP
+extensions and FrankenPHP loaded 78. They also differed in
+`auto_globals_jit` and `implicit_flush`. The trials do not isolate the cost
+of the language or runtime. Sample variation matters for small differences.
+
+Inspect [all runs as JSON](https://phrust.dev/benchmarks.json) or
+[download the CSV](https://phrust.dev/benchmarks.csv). Both include total
+cycles, request counts and the per-run values used for the medians.

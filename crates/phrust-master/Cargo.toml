@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+phrust-store = { path = "../phrust-store" }
 phrust-proto = { path = "../phrust-proto" }
 phrust-routing = { path = "../phrust-routing" }
 bytes = "1"

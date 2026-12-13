@@ -164,7 +164,12 @@ fn start(port: u16) -> std::process::Child {
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         let ok = std::process::Command::new("curl")
-            .args(["-s", "-o", "/dev/null", &format!("http://127.0.0.1:{port}/")])
+            .args([
+                "-s",
+                "-o",
+                "/dev/null",
+                &format!("http://127.0.0.1:{port}/"),
+            ])
             .status()
             .map(|status| status.success())
             .unwrap_or(false);
@@ -188,15 +193,14 @@ fn phrust_and_php_cgi_agree_on_request_variables() {
     // a plus sign, an empty value, and a multi-cookie header.
     let query = "a=1&a=2&list[]=x&list[]=y&map[k][j]=deep&enc=%C3%A9%20caf%C3%A9&plus=a+b&empty=";
     let get = through_phrust(&[
-            "-H",
-            "X-Test: hello",
-            "-H",
-            "Accept-Encoding: gzip",
-            "-b",
-            "sid=abc123; theme=dark; empty=",
-            &format!("{base}/orders?{query}"),
-        ],
-    );
+        "-H",
+        "X-Test: hello",
+        "-H",
+        "Accept-Encoding: gzip",
+        "-b",
+        "sid=abc123; theme=dark; empty=",
+        &format!("{base}/orders?{query}"),
+    ]);
     let get_reference = through_php_cgi(&cgi_env_from(&get), b"");
 
     // The same awkwardness in a urlencoded body.
@@ -311,13 +315,12 @@ fn phrust_and_php_cgi_agree_on_multipart_uploads() {
     let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
 
     let ours = through_phrust(&[
-            "-H",
-            &format!("Content-Type: {content_type}"),
-            "--data-binary",
-            &body,
-            &format!("{base}/upload"),
-        ],
-    );
+        "-H",
+        &format!("Content-Type: {content_type}"),
+        "--data-binary",
+        &body,
+        &format!("{base}/upload"),
+    ]);
     let reference = through_php_cgi(&cgi_env_from(&ours), body.as_bytes());
 
     server.kill().ok();

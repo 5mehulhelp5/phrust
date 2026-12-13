@@ -6,6 +6,7 @@
 #   bench/worker-gain.sh /work/apps/symfony /whoami
 #   bench/worker-gain.sh /work/apps/laravel /up
 set -u
+source "$(dirname "${BASH_SOURCE[0]}")/children.sh"
 APP=${1:?usage: worker-gain.sh <app-root> <ready-path>}
 PATH_=${2:?usage: worker-gain.sh <app-root> <ready-path>}
 N=${N:-1000}
@@ -27,7 +28,7 @@ start() { # mode port extra...
 
 rps() { ab -n "$N" -c "$C" -q "$1" 2>/dev/null | awk '/Requests per second/ {print $4}'; }
 
-pkill -9 -f "target/debug/phrust" 2>/dev/null
+stop_benchmark_jobs
 start worker 18195 --worker "$WORKER" || exit 1
 start request-cycle 18196 || exit 1
 
@@ -47,4 +48,4 @@ echo -n "  kernels built over 12 worker requests: "
 for _ in $(seq 12); do
   curl -s -D - -o /dev/null "http://127.0.0.1:18195$PATH_" | grep -i '^x-phrust-boot' | cut -d' ' -f2 | tr -d '\r'
 done | sort -u | wc -l
-pkill -9 -f "target/debug/phrust" 2>/dev/null
+stop_benchmark_jobs

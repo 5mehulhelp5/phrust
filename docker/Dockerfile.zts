@@ -1,0 +1,25 @@
+# Build the existing dev image first with: docker build -t phrust-dev -f docker/Dockerfile .
+FROM phrust-dev
+
+# Use a private prefix so that Composer and the distro's NTS extensions keep
+# working. Only the embedded server links to the ZTS build.
+ARG PHP_VERSION=8.5.13
+ARG PHP_SHA256=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f
+ARG JOBS=4
+RUN dnf -y install libxml2-devel oniguruma-devel sqlite-devel libcurl-devel \
+        openssl-devel zlib-devel bison re2c pkgconf-pkg-config autoconf xz \
+    && dnf clean all \
+    && cd /tmp \
+    && curl -fsSL "https://www.php.net/distributions/php-${PHP_VERSION}.tar.xz" -o php.tar.xz \
+    && echo "${PHP_SHA256}  php.tar.xz" | sha256sum -c - \
+    && tar xf php.tar.xz \
+    && cd "php-${PHP_VERSION}" \
+    && ./configure --prefix=/opt/php-zts --enable-zts --enable-embed=shared \
+        --disable-phpdbg --disable-cgi --enable-mbstring --with-openssl \
+        --with-curl --with-zlib --enable-bcmath --enable-sockets --disable-opcache-jit \
+    && make -j"${JOBS}" && make install \
+    && cd /tmp && rm -r "php-${PHP_VERSION}" php.tar.xz
+
+ENV PHRUST_PHP_CONFIG=/opt/php-zts/bin/php-config \
+    LD_LIBRARY_PATH=/opt/php-zts/lib \
+    CARGO_TARGET_DIR=/work/target/zts

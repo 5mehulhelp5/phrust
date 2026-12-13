@@ -9,11 +9,13 @@ name = "phrust"
 path = "src/main.rs"
 
 [dependencies]
+phrust-store = { path = "../phrust-store" }
+phrust-php = { path = "../phrust-php" }
 phrust-master = { path = "../phrust-master" }
 phrust-zygote = { path = "../phrust-zygote" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

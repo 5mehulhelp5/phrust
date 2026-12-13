@@ -2,19 +2,36 @@
 //!
 //! Everything version-sensitive about PHP lives in `shim.c`, so this module
 //! declares roughly ten stable functions rather than thousands of generated
-//! bindings. Nothing here is safe to call concurrently: PHP's engine state is
-//! process-global and phrust's children are single-threaded by design.
+//! bindings. The engine is owned by its initializing thread. Only the ZTS
+//! worker entry point can attach additional threads.
 #![warn(missing_docs)]
 
-use std::cell::RefCell;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+mod request;
+mod store;
+
+use request::{RequestBuffers, ServerVar};
+use std::cell::{Cell, RefCell};
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, RwLock};
+use std::thread::{self, ThreadId};
 
 /// Errors raised by the PHP engine itself.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum SysError {
     /// `php_module_startup()` failed. PHP has already written the reason to the log.
     #[error("PHP engine failed to start")]
     Init,
+    /// Concurrent PHP interpreters require a thread-safe library.
+    #[error("in-process workers require PHP built with --enable-zts")]
+    RequiresZts,
+    /// Only the thread which initialized the NTS engine may enter it.
+    #[error("PHP is owned by a different thread")]
+    WrongThread,
+    /// A request is already active or the engine is in the wrong phase.
+    #[error("invalid PHP request lifecycle transition")]
+    Lifecycle,
     /// `php_request_startup()` failed.
     #[error("PHP request failed to start")]
     RequestStartup,
@@ -30,30 +47,34 @@ pub enum SysError {
 }
 
 unsafe extern "C" {
-    fn phrust_php_init(ini_overrides: *const c_char) -> c_int;
+    fn phrust_php_init(ini_overrides: *const c_char, ini_file: *const c_char) -> c_int;
     fn phrust_php_shutdown();
+    fn phrust_php_zts() -> c_int;
+    fn phrust_php_heap() -> usize;
+    fn phrust_thread_start();
+    fn phrust_arm_deadline(seconds: u32);
+    fn phrust_poll_deadlines() -> usize;
+    fn phrust_thread_reset();
+    fn phrust_thread_stop();
     fn phrust_php_version() -> *const c_char;
     fn phrust_request_startup() -> c_int;
     fn phrust_execute_file(filename: *const c_char) -> c_int;
-    fn phrust_request_shutdown();
-    fn phrust_sapi_activate();
+    fn phrust_request_shutdown() -> c_int;
     fn phrust_activate_request() -> c_int;
-    fn phrust_sapi_deactivate();
-    fn phrust_refresh_superglobals();
-    fn phrust_finish_request_output();
+    fn phrust_sapi_deactivate() -> c_int;
+    fn phrust_finish_request_output() -> c_int;
     fn phrust_set_request_info(
-        method: *const c_char,
-        request_uri: *const c_char,
-        query_string: *const c_char,
-        content_type: *const c_char,
+        method: *mut c_char,
+        request_uri: *mut c_char,
+        query_string: *mut c_char,
+        content_type: *mut c_char,
         content_length: usize,
-        cookies: *const c_char,
-    );
-    fn phrust_activate_user_ini(docroot: *const c_char, script_path: *const c_char);
-    fn phrust_register_variable(
-        name: *const c_char,
-        value: *const c_char,
-        track_vars_array: *mut c_void,
+        cookies: *mut c_char,
+        root: *const c_char,
+        script: *const c_char,
+        strings: *const c_char,
+        vars: *const ServerVar,
+        count: usize,
     );
 }
 
@@ -70,12 +91,13 @@ thread_local! {
 /// thread-local is the whole synchronisation story.
 #[derive(Debug, Default)]
 struct RequestState {
-    /// Entries to add to `$_SERVER`, beyond what PHP derives itself.
-    server_vars: Vec<(CString, CString)>,
+    buffers: RequestBuffers,
     /// Request body, consumed by PHP through `read_post`.
     body: Vec<u8>,
     /// How much of `body` PHP has already read.
     body_read: usize,
+    overflow: bool,
+    header_bytes: usize,
     /// Status code PHP set, defaulting to 200.
     status: u16,
     /// Response headers PHP set.
@@ -93,7 +115,14 @@ pub unsafe extern "C" fn phrust_rs_ub_write(buf: *const c_char, len: usize) -> u
     }
     // SAFETY: PHP guarantees `buf` points to `len` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) };
-    OUTPUT.with(|out| out.borrow_mut().extend_from_slice(bytes));
+    OUTPUT.with(|out| {
+        let mut out = out.borrow_mut();
+        if out.len().saturating_add(len) > 32 * 1024 * 1024 {
+            REQUEST.with(|state| state.borrow_mut().overflow = true);
+        } else {
+            out.extend_from_slice(bytes);
+        }
+    });
     len
 }
 
@@ -116,21 +145,167 @@ pub fn take_output() -> Vec<u8> {
     OUTPUT.with(|out| std::mem::take(&mut *out.borrow_mut()))
 }
 
-/// Starts the PHP engine.
-///
-/// Must be called exactly once per process, before any `fork()`.
-/// `ini_overrides` is a newline-separated list of ini directives.
-pub fn init(ini_overrides: &str) -> Result<(), SysError> {
-    let ini = CString::new(ini_overrides)?;
-    // SAFETY: `ini` outlives the call; the shim copies what it needs.
-    let rc = unsafe { phrust_php_init(ini.as_ptr()) };
-    if rc == 0 { Ok(()) } else { Err(SysError::Init) }
+// A single owner enters the non-thread-safe engine. The zygote forks
+// on that same thread, inheriting both the owner and the open request.
+static OWNER: OnceLock<Result<ThreadId, SysError>> = OnceLock::new();
+// A read guard spans each attached thread's entire PHP lifetime. Shutdown
+// must have exclusive access and can only run on the original thread.
+static ZTS_RUNNING: RwLock<bool> = RwLock::new(false);
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Phase {
+    Cold,
+    Idle,
+    Active,
+    Stopped,
+}
+thread_local! {
+    static PHASE: Cell<Phase> = const { Cell::new(Phase::Cold) };
 }
 
-/// Stops the PHP engine.
+fn require(phase: Phase) -> Result<(), SysError> {
+    if PHASE.get() == phase {
+        Ok(())
+    } else {
+        Err(SysError::Lifecycle)
+    }
+}
+
+/// Initialize PHP once. Later calls on the owning thread reuse its settings.
+pub fn init(ini_overrides: &str) -> Result<(), SysError> {
+    init_with_ini_file(ini_overrides, None)
+}
+
+/// Like [`init`], optionally choosing the main php.ini before PHP scans
+/// additional ini files and applies the inline overrides.
+pub fn init_with_ini_file(ini_overrides: &str, ini_file: Option<&Path>) -> Result<(), SysError> {
+    let ini = CString::new(ini_overrides)?;
+    let file = ini_file
+        .map(|p| CString::new(p.as_os_str().as_encoded_bytes()))
+        .transpose()?;
+    let owner = OWNER
+        .get_or_init(|| {
+            let path = file.as_ref().map_or(std::ptr::null(), |f| f.as_ptr());
+            // SAFETY: exactly one initializer. Both inputs live through the
+            // call, and the shim copies them into engine-owned storage.
+            if unsafe { phrust_php_init(ini.as_ptr(), path) } != 0 {
+                return Err(SysError::Init);
+            }
+            PHASE.set(Phase::Idle);
+            if is_zts() {
+                *ZTS_RUNNING.write().unwrap() = true;
+            }
+            Ok(thread::current().id())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    if *owner != thread::current().id() {
+        return Err(SysError::WrongThread);
+    }
+    if PHASE.get() == Phase::Stopped {
+        return Err(SysError::Lifecycle);
+    }
+    Ok(())
+}
+
+/// Stops the PHP engine after the last request.
 pub fn shutdown() {
-    // SAFETY: safe to call after a successful `init`.
+    require(Phase::Idle).expect("shutdown requires an idle PHP engine");
+    assert!(matches!(OWNER.get(), Some(Ok(id)) if *id == thread::current().id()));
+    *ZTS_RUNNING.write().unwrap() = false;
+    PHASE.set(Phase::Stopped);
+    // SAFETY: the owner initialized PHP and ended all requests.
     unsafe { phrust_php_shutdown() }
+}
+
+/// Whether the linked PHP library supports per-thread interpreters.
+pub fn is_zts() -> bool {
+    // SAFETY: this only queries a build-time constant.
+    unsafe { phrust_php_zts() != 0 }
+}
+
+static RECYCLE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Configure process-wide resident worker recycling before starting workers.
+pub fn set_worker_recycle_limit(mib: Option<usize>) {
+    RECYCLE_BYTES.store(mib.unwrap_or(0).saturating_mul(1 << 20), Ordering::Relaxed);
+}
+
+/// Start a wall-clock budget on the current ZTS worker.
+pub fn arm_worker_deadline(seconds: u32) {
+    // SAFETY: updates only this thread's atomic deadline.
+    unsafe { phrust_arm_deadline(seconds) }
+}
+
+/// Signal expired workers and count those that haven't returned to PHP yet.
+pub fn poll_worker_deadlines() -> usize {
+    // SAFETY: registry membership pins each atomic flag until detach.
+    unsafe { phrust_poll_deadlines() }
+}
+
+/// One ZTS attachment per OS thread. The read guard prevents engine
+/// shutdown and cannot move to another thread. Repeated attachment can
+/// retain process-global resources in extensions such as OpenSSL.
+pub struct WorkerThread {
+    _running: std::sync::RwLockReadGuard<'static, bool>,
+}
+
+impl WorkerThread {
+    /// Attach a cold thread to an initialized ZTS engine.
+    pub fn attach() -> Result<Self, SysError> {
+        require(Phase::Cold)?;
+        if !is_zts() {
+            return Err(SysError::RequiresZts);
+        }
+        let running = ZTS_RUNNING.read().unwrap();
+        if !*running {
+            return Err(SysError::Lifecycle);
+        }
+        // SAFETY: a cold thread, a ZTS build and a live, initialized engine.
+        unsafe { phrust_thread_start() };
+        PHASE.set(Phase::Idle);
+        Ok(Self { _running: running })
+    }
+
+    /// Boot a worker inside a fresh PHP request and tear down its PHP heap,
+    /// persistent handles and request buffers before returning.
+    pub fn run(
+        &mut self,
+        script: &str,
+        next: impl FnMut() -> Option<RequestInfo> + 'static,
+        finish: impl FnMut(ResponseParts) + 'static,
+    ) -> Result<(), SysError> {
+        require(Phase::Idle)?;
+        let result = run_worker(script, next, finish);
+        let clean = PHASE.get() != Phase::Active || end_request();
+        // SAFETY: the PHP request has ended on its owning thread.
+        unsafe { phrust_thread_reset() };
+        REQUEST.set(RequestState::default());
+        let _ = take_output();
+        result.and(if clean { Ok(()) } else { Err(SysError::Fatal) })
+    }
+}
+
+impl Drop for WorkerThread {
+    fn drop(&mut self) {
+        if PHASE.get() == Phase::Active {
+            end_request();
+            // SAFETY: a caller started a PHP request outside run().
+            unsafe { phrust_thread_reset() };
+        }
+        // SAFETY: detach on the owning thread before dropping the read guard.
+        unsafe { phrust_thread_stop() };
+        PHASE.set(Phase::Cold);
+    }
+}
+
+/// Run one worker on a dedicated thread, then detach.
+pub fn run_worker_thread(
+    script: &str,
+    next: impl FnMut() -> Option<RequestInfo> + 'static,
+    finish: impl FnMut(ResponseParts) + 'static,
+) -> Result<(), SysError> {
+    WorkerThread::attach()?.run(script, next, finish)
 }
 
 /// The PHP version this binary is linked against.
@@ -143,8 +318,10 @@ pub fn php_version() -> String {
 
 /// Begins a PHP request.
 pub fn request_startup() -> Result<(), SysError> {
+    require(Phase::Idle)?;
     // SAFETY: valid after a successful `init`.
     if unsafe { phrust_request_startup() } == 0 {
+        PHASE.set(Phase::Active);
         Ok(())
     } else {
         Err(SysError::RequestStartup)
@@ -165,6 +342,7 @@ pub enum Completion {
 
 /// Compiles and executes a file inside the current request.
 pub fn execute_file(path: &str) -> Result<Completion, SysError> {
+    require(Phase::Active)?;
     let c_path = CString::new(path)?;
     // SAFETY: `c_path` outlives the call; PHP copies the filename.
     match unsafe { phrust_execute_file(c_path.as_ptr()) } {
@@ -177,53 +355,15 @@ pub fn execute_file(path: &str) -> Result<Completion, SysError> {
 
 /// Ends the current PHP request.
 pub fn request_shutdown() {
+    end_request();
+}
+
+fn end_request() -> bool {
+    require(Phase::Active).expect("PHP request required on the owning thread");
     // SAFETY: valid after `request_startup`.
-    unsafe { phrust_request_shutdown() }
-}
-
-/// Resets SAPI-side request state without touching the executor heap.
-pub fn sapi_activate() {
-    // SAFETY: valid inside an open request.
-    unsafe { phrust_sapi_activate() }
-}
-
-/// Tears down SAPI-side request state.
-pub fn sapi_deactivate() {
-    // SAFETY: valid after `sapi_activate`.
-    unsafe { phrust_sapi_deactivate() }
-}
-
-/// Rebuilds the superglobals from the current request info.
-pub fn refresh_superglobals() {
-    // SAFETY: valid inside an open request.
-    unsafe { phrust_refresh_superglobals() }
-}
-
-/// Invoked by PHP while it builds `$_SERVER`.
-///
-/// # Safety
-/// Called only by the C shim, with the zval it was handed by the engine.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn phrust_rs_register_variables(track_vars_array: *mut c_void) {
-    // The borrow is released before each call into PHP, and deliberately.
-    // `php_register_variable` allocates, so a request that exhausts
-    // memory_limit here reaches zend_error_noreturn() and longjmps — past
-    // every Rust frame between the engine and this one, running no
-    // destructors. A `Ref` held across that call would never be released, and
-    // the next `borrow_mut` would panic inside an `extern "C"` function, which
-    // is an abort rather than an error.
-    let count = REQUEST.with(|state| state.borrow().server_vars.len());
-    for index in 0..count {
-        let pointers = REQUEST.with(|state| {
-            let state = state.borrow();
-            let (name, value) = &state.server_vars[index];
-            (name.as_ptr(), value.as_ptr())
-        });
-        // SAFETY: the pointers are valid C strings owned by `REQUEST`, which
-        // is not mutated while PHP is building superglobals, and
-        // `track_vars_array` is the engine's own zval.
-        unsafe { phrust_register_variable(pointers.0, pointers.1, track_vars_array) };
-    }
+    let success = unsafe { phrust_request_shutdown() } != 0;
+    PHASE.set(Phase::Idle);
+    success
 }
 
 /// Invoked by PHP for each response header, as `Name: value`.
@@ -242,10 +382,15 @@ pub unsafe extern "C" fn phrust_rs_header(line: *const c_char, len: usize) {
     // and dropping it is better than emitting an invalid response.
     if let Some((name, value)) = text.split_once(':') {
         REQUEST.with(|state| {
-            state
-                .borrow_mut()
-                .headers
-                .push((name.trim().to_owned(), value.trim().to_owned()))
+            let mut state = state.borrow_mut();
+            state.header_bytes = state.header_bytes.saturating_add(text.len());
+            if state.header_bytes > 256 * 1024 || state.headers.len() >= 1024 {
+                state.overflow = true;
+            } else {
+                state
+                    .headers
+                    .push((name.trim().to_owned(), value.trim().to_owned()));
+            }
         });
     }
 }
@@ -314,9 +459,27 @@ pub struct RequestInfo {
     pub body: Vec<u8>,
 }
 
+impl RequestInfo {
+    /// Like [`begin_request`], transferring the body into the SAPI.
+    pub fn begin(mut self) -> Result<(), SysError> {
+        let body = std::mem::take(&mut self.body);
+        begin_with_body(&self, body)
+    }
+
+    /// Like [`serve_isolated`], transferring the body into the SAPI.
+    pub fn serve_isolated(mut self, script: &str) -> Result<ResponseParts, SysError> {
+        let body = std::mem::take(&mut self.body);
+        serve_with_body(&self, body, script)
+    }
+}
+
 /// What PHP produced for a request.
 #[derive(Debug)]
 pub struct ResponseParts {
+    /// A fatal PHP error or failed cleanup requires retiring this child.
+    pub failed: bool,
+    /// Send the complete reply, then retire this worker normally.
+    pub recycle: bool,
     /// Status code.
     pub status: u16,
     /// Response headers.
@@ -325,27 +488,24 @@ pub struct ResponseParts {
     pub body: Vec<u8>,
 }
 
-fn to_c(value: &str) -> CString {
-    // A NUL in a header or URI is a protocol violation; truncating at it is
-    // the same thing every other server does.
-    CString::new(value).unwrap_or_else(|error| {
-        let bytes = error.into_vec();
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        CString::new(&bytes[..end]).expect("truncated at the first NUL")
-    })
-}
-
 /// Prepares the engine to serve `info`, reusing the already-booted heap.
 ///
 /// This cycles SAPI-side state only. It never calls `php_request_shutdown`,
 /// which would free the request arena and destroy the booted application —
 /// see `docs/internals/warm-request-mechanism.md`.
 pub fn begin_request(info: &RequestInfo) -> Result<(), SysError> {
+    begin_with_body(info, info.body.clone())
+}
+
+fn begin_with_body(info: &RequestInfo, body: Vec<u8>) -> Result<(), SysError> {
+    require(Phase::Active)?;
     // Discard the previous request's SAPI state before installing the new one.
     // SAFETY: valid inside an open request.
-    unsafe { phrust_sapi_deactivate() };
+    if unsafe { phrust_sapi_deactivate() } == 0 {
+        return Err(SysError::Fatal);
+    }
 
-    install_request(info);
+    install_request(info, body);
     let _ = take_output();
 
     // SAFETY: request info must be in place before `sapi_activate` sets up POST
@@ -356,7 +516,6 @@ pub fn begin_request(info: &RequestInfo) -> Result<(), SysError> {
         return Err(SysError::Fatal);
     }
 
-    activate_user_ini(info);
     Ok(())
 }
 
@@ -366,9 +525,8 @@ pub enum RequestEnd {
     /// The child will serve more requests, so the warm heap must survive.
     ///
     /// PHP's request shutdown is **not** run: it would free the request arena
-    /// and destroy the booted application. Sessions therefore are not written
-    /// back automatically and the application must call `session_write_close()`
-    /// itself. See `docs/internals/warm-request-mechanism.md`.
+    /// and destroy the booted application. The shim closes active sessions
+    /// and flushes output explicitly. See `docs/internals/warm-request-mechanism.md`.
     Reuse,
     /// This was the child's last request, so PHP's full shutdown can run.
     ///
@@ -390,125 +548,81 @@ pub enum RequestEnd {
 /// nothing leaks; the cost is that a warm heap cannot survive either, which is
 /// why this and the fork-per-request model are alternatives rather than layers.
 pub fn serve_isolated(info: &RequestInfo, script: &str) -> Result<ResponseParts, SysError> {
-    install_request(info);
+    serve_with_body(info, info.body.clone(), script)
+}
 
-    // SAFETY: valid after `init`; paired with the shutdown below.
-    if unsafe { phrust_request_startup() } != 0 {
-        return Err(SysError::RequestStartup);
-    }
-    activate_user_ini(info);
+fn serve_with_body(
+    info: &RequestInfo,
+    body: Vec<u8>,
+    script: &str,
+) -> Result<ResponseParts, SysError> {
+    require(Phase::Idle)?;
+    install_request(info, body);
+    request_startup()?;
     let _ = take_output();
 
     let executed = execute_file(script);
-
-    // SAFETY: paired with the startup above. Runs shutdown functions, writes
-    // sessions back and frees the request arena.
-    unsafe { phrust_request_shutdown() };
-
-    let body = take_output();
-    let mut parts = REQUEST.with(|state| {
-        let state = state.borrow();
-        ResponseParts {
-            status: state.status,
-            headers: state.headers.clone(),
-            body,
-        }
-    });
+    let mut parts = finish_request(RequestEnd::Final);
     match executed {
-        // A PHP fatal is the *application's* failure, not phrust's: PHP has
-        // already written its error output into the body and set the status to
-        // 500, so this is a complete response and the client should get it.
-        // Discarding it here sent an empty 500 and hid the error from whoever
-        // had to debug it. Only a phrust-level failure has nothing to send.
-        Ok(_) => Ok(parts),
-        Err(SysError::Fatal) | Err(SysError::Execute) => {
-            // PHP promotes a fatal to 500 only when display_errors is *off*
-            // (main.c guards it with `!PG(display_errors)`), because otherwise
-            // the error text is the page. phrust runs with display_errors on so
-            // the message reaches the client, which means phrust owns the
-            // status. Without this a fatal is served as a 200.
-            if parts.status < 400 {
-                parts.status = 500;
-            }
-            Ok(parts)
-        }
-        Err(other) => Err(other),
+        Ok(_) => {}
+        Err(SysError::Fatal | SysError::Execute) => parts.mark_failed(),
+        Err(other) => return Err(other),
     }
+    Ok(parts)
 }
 
-/// Applies `.user.ini`, as php-fpm does, for the script this request will run.
-///
-/// Called from both execution paths. There are two, and they do not share a
-/// request-startup call: worker mode cycles the SAPI through `begin_request`,
-/// and request-cycle mode runs a full PHP request through `serve_isolated`.
-/// Wiring this into only one of them applied a store's own limits under one
-/// isolation model and silently ignored them under the other.
-fn activate_user_ini(info: &RequestInfo) {
-    let var = |name: &str| {
-        info.server_vars
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    };
-    let (Some(docroot), Some(script)) = (var("DOCUMENT_ROOT"), var("SCRIPT_FILENAME")) else {
-        return;
-    };
-    let docroot = to_c(docroot);
-    let script = to_c(script);
-    // SAFETY: both strings are NUL-terminated and outlive the call, which
-    // copies whatever it keeps.
-    unsafe { phrust_activate_user_ini(docroot.as_ptr(), script.as_ptr()) };
+impl ResponseParts {
+    /// A PHP error can occur after writing a partial response. We still own
+    /// the buffer, so it is safe to replace the response before sending it.
+    pub fn mark_failed(&mut self) {
+        self.failed = true;
+        if self.status < 400 {
+            self.status = 500;
+        }
+        self.headers = vec![("content-type".into(), "text/plain; charset=utf-8".into())];
+        self.body = b"Internal Server Error".to_vec();
+    }
 }
 
 /// Points PHP at this request without starting or cycling anything.
-fn install_request(info: &RequestInfo) {
+fn install_request(info: &RequestInfo, body: Vec<u8>) {
     REQUEST.with(|state| {
         let mut state = state.borrow_mut();
-        state.server_vars = info
-            .server_vars
-            .iter()
-            .map(|(name, value)| (to_c(name), to_c(value)))
-            .collect();
-        state.body = info.body.clone();
+        state.buffers.install(info, body.len());
+        state.body = body;
         state.body_read = 0;
+        state.overflow = false;
+        state.header_bytes = 0;
         state.status = 200;
         state.headers.clear();
     });
-
-    let method = to_c(&info.method);
-    let uri = to_c(&info.uri);
-    let query = to_c(&info.query);
-    let content_type = info.content_type.as_deref().map(to_c);
-    let cookies = info.cookies.as_deref().map(to_c);
-
-    // SAFETY: the shim copies every string, so these may be dropped after.
-    unsafe {
-        phrust_set_request_info(
-            method.as_ptr(),
-            uri.as_ptr(),
-            query.as_ptr(),
-            content_type.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            info.body.len(),
-            cookies.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-        );
-    }
 }
 
 /// Flushes output and collects the status, headers and body PHP produced.
 pub fn finish_request(end: RequestEnd) -> ResponseParts {
-    match end {
+    require(Phase::Active).expect("PHP request required on the owning thread");
+    let failed = match end {
         // SAFETY: both are valid inside an open request.
-        RequestEnd::Reuse => unsafe { phrust_finish_request_output() },
-        RequestEnd::Final => unsafe { phrust_request_shutdown() },
-    }
+        RequestEnd::Reuse => unsafe { phrust_finish_request_output() == 0 },
+        RequestEnd::Final => !end_request(),
+    };
     let body = take_output();
     REQUEST.with(|state| {
-        let state = state.borrow();
-        ResponseParts {
+        let mut state = state.borrow_mut();
+        let mut parts = ResponseParts {
+            failed,
+            recycle: false,
             status: state.status,
-            headers: state.headers.clone(),
+            headers: std::mem::take(&mut state.headers),
             body,
+        };
+        if state.overflow {
+            eprintln!("phrust: PHP exceeded the response body or header limit");
         }
+        if failed || state.overflow {
+            parts.mark_failed();
+        }
+        parts
     })
 }
 
@@ -524,6 +638,7 @@ thread_local! {
 /// The PHP script owns the loop, so the server has to be callable *from* PHP
 /// rather than the other way round. These two closures are that interface.
 struct WorkerBridge {
+    failed: bool,
     /// Blocks until the next request arrives, or `None` when the child retires.
     next: Box<dyn FnMut() -> Option<RequestInfo>>,
     /// Sends the response the handler produced.
@@ -536,7 +651,7 @@ struct WorkerBridge {
 /// Called only by the C shim, from inside a worker script.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
-    // Three outcomes, not two. "No bridge installed" means the script called
+    // "No bridge installed" means the script called
     // phrust_handle_request() outside worker mode, which is a configuration
     // error and must be said out loud; "bridge, but no more work" means the
     // child is retiring, which is the loop ending normally. Collapsing them
@@ -558,8 +673,13 @@ pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
         Some(info) => {
             // Cycle the SAPI, not the request: the application stays booted,
             // which is the whole point of a worker.
-            if begin_request(&info).is_err() {
-                return 0;
+            if info.begin().is_err() {
+                WORKER.with(|worker| {
+                    if let Some(bridge) = worker.borrow_mut().as_mut() {
+                        bridge.failed = true;
+                    }
+                });
+                return -2;
             }
             1
         }
@@ -572,13 +692,26 @@ pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
 /// # Safety
 /// Called only by the C shim, from inside a worker script.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phrust_rs_worker_finish() {
-    let parts = finish_request(RequestEnd::Reuse);
+pub unsafe extern "C" fn phrust_rs_worker_finish(failed: c_int) -> c_int {
+    let mut parts = finish_request(RequestEnd::Reuse);
+    if failed != 0 {
+        parts.mark_failed();
+    }
+    let limit = RECYCLE_BYTES.load(Ordering::Relaxed);
+    // SAFETY: still in the worker script, after flushing all request buffers.
+    parts.recycle = limit != 0 && !parts.failed && unsafe { phrust_php_heap() } >= limit;
+    let retire = if parts.recycle {
+        -1
+    } else {
+        i32::from(parts.failed)
+    };
     WORKER.with(|worker| {
         if let Some(bridge) = worker.borrow_mut().as_mut() {
+            bridge.failed |= parts.failed;
             (bridge.finish)(parts);
         }
     });
+    retire
 }
 
 /// Runs a worker script, which boots the application once and then loops.
@@ -595,25 +728,11 @@ pub fn run_worker(
     next: impl FnMut() -> Option<RequestInfo> + 'static,
     finish: impl FnMut(ResponseParts) + 'static,
 ) -> Result<(), SysError> {
-    WORKER.with(|worker| {
-        *worker.borrow_mut() = Some(WorkerBridge {
-            next: Box::new(next),
-            finish: Box::new(finish),
-        });
-    });
-
-    // One request context for the whole worker, exactly as the zygote does for
-    // a warm heap: the script's globals must outlive any individual request.
-    let started = unsafe { phrust_request_startup() } == 0;
-    let result = if started {
-        // `PHRUST_WORKER` has to be visible to the script's *boot*, not only to
-        // its requests. A resident application checks it before entering the
-        // loop and refuses to run otherwise, so a marker that appears only once
-        // a request arrives is invisible exactly where it is needed: the guard
-        // sees nothing, the script returns before its loop, the child exits,
-        // and the zygote respawns it forever while every request hangs with
-        // nothing logged.
-        install_request(&RequestInfo {
+    require(Phase::Idle)?;
+    // Install the worker marker before startup so PHP builds the initial
+    // superglobals under its own bailout guard, just as in request-cycle.
+    install_request(
+        &RequestInfo {
             method: "GET".to_owned(),
             uri: String::new(),
             query: String::new(),
@@ -621,14 +740,25 @@ pub fn run_worker(
             cookies: None,
             server_vars: vec![("PHRUST_WORKER".to_owned(), "1".to_owned())],
             body: Vec::new(),
+        },
+        Vec::new(),
+    );
+    request_startup()?;
+    let _ = take_output();
+    WORKER.with(|worker| {
+        *worker.borrow_mut() = Some(WorkerBridge {
+            failed: false,
+            next: Box::new(next),
+            finish: Box::new(finish),
         });
-        refresh_superglobals();
-        let _ = take_output();
-        execute_file(script).map(|_| ())
-    } else {
-        Err(SysError::RequestStartup)
-    };
+    });
 
-    WORKER.with(|worker| *worker.borrow_mut() = None);
-    result
+    let result = execute_file(script).map(|_| ());
+    let failed = WORKER.with(|worker| {
+        worker
+            .borrow_mut()
+            .take()
+            .is_some_and(|bridge| bridge.failed)
+    });
+    if failed { Err(SysError::Fatal) } else { result }
 }

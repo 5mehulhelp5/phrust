@@ -7,11 +7,21 @@
 
 /* Starts the PHP engine. Call exactly once per process, before any fork.
  * `ini_overrides` is a newline-separated list of ini directives, or NULL.
+ * `ini_file` selects the primary php.ini, or NULL for normal PHP discovery.
  * Returns 0 on success, -1 on failure. */
-int phrust_php_init(const char *ini_overrides);
+int phrust_php_init(const char *ini_overrides, const char *ini_file);
 
 /* Stops the PHP engine. */
 void phrust_php_shutdown(void);
+
+/* Each ZTS worker thread can run several scripts before detaching. */
+int phrust_php_zts(void);
+size_t phrust_php_heap(void);
+void phrust_thread_start(void);
+void phrust_arm_deadline(unsigned int seconds);
+size_t phrust_poll_deadlines(void);
+void phrust_thread_reset(void);
+void phrust_thread_stop(void);
 
 /* The PHP version the shim is linked against. Never NULL. */
 const char *phrust_php_version(void);
@@ -22,37 +32,27 @@ const char *phrust_php_version(void);
 int phrust_request_startup(void);
 
 /* Ends the current request. This tears down the executor and frees the request
- * arena, destroying everything userland created - including a booted
- * application. A child calls this only immediately before exiting, so that
- * sessions are written back and shutdown functions run. */
-void phrust_request_shutdown(void);
+ * arena. Returns 0 on a fatal error, including failures during shutdown. */
+int phrust_request_shutdown(void);
 
 /* --- per-request SAPI state, safe to cycle inside one request --- */
 
-/* Resets SAPI-side request state: the header list, `headers_sent`, the POST
- * plumbing. Unlike phrust_request_shutdown this does NOT touch the executor
- * heap, so the booted application survives. */
-void phrust_sapi_activate(void);
+/* Tears down SAPI-side request state. Returns 0 on bailout. */
+int phrust_sapi_deactivate(void);
 
-/* Tears down SAPI-side request state. */
-void phrust_sapi_deactivate(void);
+/* Offsets into the thread's string buffer. Each name is NUL-terminated
+ * immediately before its value. Matches request::ServerVar. */
+typedef struct {
+    size_t name;
+    size_t value;
+    size_t value_len;
+} phrust_server_var;
 
-/* Rebuilds $_SERVER/$_GET/$_POST/$_COOKIE/$_FILES from the current request
- * info. Call after phrust_set_request_info and phrust_sapi_activate. */
-void phrust_refresh_superglobals(void);
-
-/* Points SG(request_info) at this request. The shim copies every string, so
- * the caller may free its own buffers immediately. Any argument may be NULL. */
-void phrust_set_request_info(const char *method,
-                             const char *request_uri,
-                             const char *query_string,
-                             const char *content_type,
-                             size_t content_length,
-                             const char *cookies);
-
-/* Adds one entry to $_SERVER. Only valid from the register-variables callback,
- * where `track_vars_array` is the zval the callback was handed. */
-void phrust_register_variable(const char *name, const char *value, void *track_vars_array);
+/* Borrow the Rust thread's buffers until SAPI deactivation or shutdown. */
+void phrust_set_request_info(char *method, char *request_uri, char *query_string,
+                             char *content_type, size_t content_length, char *cookies,
+                             const char *root, const char *script, const char *strings,
+                             const phrust_server_var *vars, size_t count);
 
 /* --- script execution --- */
 
@@ -62,11 +62,7 @@ int phrust_execute_file(const char *filename);
 
 /* Flushes PHP's output buffers and sends headers, as end-of-request would.
  * Needed because a child does not run a full request shutdown per request. */
-void phrust_finish_request_output(void);
-
-/* Applies .user.ini files from the document root down to the script's own
- * directory, as php-fpm does. Safe to call with NULL for either argument. */
-void phrust_activate_user_ini(const char *docroot, const char *script_path);
+int phrust_finish_request_output(void);
 
 /* phrust_sapi_activate() and phrust_refresh_superglobals() together, under a
  * bailout guard. Returns 0 if PHP bailed out while activating the request --

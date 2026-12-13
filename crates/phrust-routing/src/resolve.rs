@@ -322,12 +322,7 @@ fn within(docroot: &Path, candidate: &Path) -> Option<PathBuf> {
 ///
 /// `index` is the front controller, used both for directories and for paths
 /// that do not exist — the latter is what makes framework routing work.
-pub fn resolve(
-    docroot: &Path,
-    request_path: &str,
-    index: &str,
-    routing: &Routing,
-) -> Resolution {
+pub fn resolve(docroot: &Path, request_path: &str, index: &str, routing: &Routing) -> Resolution {
     // Checked before anything else: these directories have their own rules, and
     // a miss inside them must not fall through to the front controller.
     for fallback in &routing.fallbacks {
@@ -452,7 +447,12 @@ mod tests {
 
     #[test]
     fn the_root_serves_the_front_controller() {
-        let Resolution::Script { script_name, path_info, .. } = resolve_path("/") else {
+        let Resolution::Script {
+            script_name,
+            path_info,
+            ..
+        } = resolve_path("/")
+        else {
             panic!("expected the front controller");
         };
         assert_eq!(script_name, "/index.php");
@@ -461,12 +461,19 @@ mod tests {
 
     #[test]
     fn an_existing_script_is_executed_directly() {
-        let Resolution::Script { script_name, path_info, .. } = resolve_path("/wp-admin/index.php")
+        let Resolution::Script {
+            script_name,
+            path_info,
+            ..
+        } = resolve_path("/wp-admin/index.php")
         else {
             panic!("expected the admin entry point");
         };
         assert_eq!(script_name, "/wp-admin/index.php");
-        assert_eq!(path_info, "", "a directly addressed script has no PATH_INFO");
+        assert_eq!(
+            path_info, "",
+            "a directly addressed script has no PATH_INFO"
+        );
     }
 
     #[test]
@@ -480,7 +487,11 @@ mod tests {
     #[test]
     fn a_missing_path_falls_through_to_the_front_controller() {
         // This is what makes /blog/hello-world work in any framework.
-        let Resolution::Script { script_name, path_info, .. } = resolve_path("/blog/hello-world")
+        let Resolution::Script {
+            script_name,
+            path_info,
+            ..
+        } = resolve_path("/blog/hello-world")
         else {
             panic!("expected the front controller");
         };
@@ -558,8 +569,17 @@ mod tests {
     fn without_discovery_everything_reaches_the_front_controller() {
         // A single-front-controller application: no secondary entry point and
         // no asset is reachable, whether or not it exists on disk.
-        for path in ["/", "/wp-admin/index.php", "/assets/style.css", "/blog/hello"] {
-            let Resolution::Script { script_name, path_info, .. } = resolve_without_discovery(path)
+        for path in [
+            "/",
+            "/wp-admin/index.php",
+            "/assets/style.css",
+            "/blog/hello",
+        ] {
+            let Resolution::Script {
+                script_name,
+                path_info,
+                ..
+            } = resolve_without_discovery(path)
             else {
                 panic!("{path} did not reach the front controller");
             };
@@ -592,8 +612,11 @@ mod tests {
             fallbacks: Vec::new(),
             no_execute: Vec::new(),
         };
-        let Resolution::Script { script_name, path_info, .. } =
-            resolve(&docroot(), "/assets/style.css", "index.php", &routing)
+        let Resolution::Script {
+            script_name,
+            path_info,
+            ..
+        } = resolve(&docroot(), "/assets/style.css", "index.php", &routing)
         else {
             panic!("the asset was not passed to the application");
         };
@@ -761,7 +784,12 @@ mod tests {
         // get.php reads the request URI rather than a parameter, so nothing is
         // rewritten — Magento's media rule has no query at all.
         let root = magento_root("media");
-        match resolve(&root, "/media/catalog/nope.jpg", "index.php", &magento_routing()) {
+        match resolve(
+            &root,
+            "/media/catalog/nope.jpg",
+            "index.php",
+            &magento_routing(),
+        ) {
             Resolution::Script { path, query, .. } => {
                 assert!(path.ends_with("get.php"), "{}", path.display());
                 assert_eq!(query, None);
@@ -808,12 +836,6 @@ mod tests {
             Resolution::NotFound,
             "a script in a no-execute directory must not run"
         );
-        // Refused outright rather than served as a static file, which would
-        // hand out the source instead of running it.
-        match resolve(&root, "/media/catalog/evil.php", "index.php", &routing) {
-            Resolution::Static { .. } => panic!("the source must not be served either"),
-            _ => {}
-        }
     }
 
     #[test]
@@ -900,7 +922,12 @@ mod tests {
         std::os::unix::fs::symlink(&secret, root.join("media/catalog/note.txt")).unwrap();
 
         assert_eq!(
-            resolve(&root, "/media/catalog/note.txt", "index.php", &magento_routing()),
+            resolve(
+                &root,
+                "/media/catalog/note.txt",
+                "index.php",
+                &magento_routing()
+            ),
             Resolution::NotFound,
             "a fallback directory followed a symlink out of the document root"
         );
@@ -919,7 +946,9 @@ mod tests {
             "index.php",
             &magento_routing(),
         ) {
-            Resolution::Script { query: Some(query), .. } => assert!(
+            Resolution::Script {
+                query: Some(query), ..
+            } => assert!(
                 !query.contains('&'),
                 "the client injected a second query parameter: {query}"
             ),
@@ -949,8 +978,18 @@ mod tests {
     #[test]
     fn paths_outside_a_fallback_prefix_are_unaffected() {
         let root = magento_root("outside");
-        match resolve(&root, "/some/category.html", "index.php", &magento_routing()) {
-            Resolution::Script { script_name, path_info, query, .. } => {
+        match resolve(
+            &root,
+            "/some/category.html",
+            "index.php",
+            &magento_routing(),
+        ) {
+            Resolution::Script {
+                script_name,
+                path_info,
+                query,
+                ..
+            } => {
                 assert_eq!(script_name, "/index.php");
                 assert_eq!(path_info, "/some/category.html");
                 assert_eq!(query, None);

@@ -1,7 +1,7 @@
 # The fork model
 
-This is the mechanism the whole project rests on. If you read one internals
-page, read this one.
+This is the default process model. [In-process workers](../worker-mode.md#in-process-workers)
+use PHP threads and bypass the zygote.
 
 ## The problem
 
@@ -41,7 +41,7 @@ first child that touches it deadlocks.
 
 PHP's allocator, and glibc's, both take locks. So:
 
-- the zygote is its own process, spawned before the master builds its tokio runtime;
+- the master starts each zygote by executing a fresh copy of the binary;
 - nothing in the zygote's dependency graph may start a thread;
 - the master, which is aggressively multithreaded, never forks.
 
@@ -68,10 +68,15 @@ request, not a failed server.
 
 The zygote binds the worker socket **after** booting and **before** forking, so:
 
-- the socket appearing on disk is a readiness signal the master can wait on;
+- the socket appearing on disk tells the master that the zygote has bound it;
 - every child inherits the same listening descriptor and calls `accept()` on it;
 - the kernel distributes connections across children with no user-space
   scheduler, no fd passing, and no coordination.
+
+Each serving child connects to a separate readiness socket after boot and
+any preboot fork. It holds that connection through busy and idle periods.
+The kernel closes it on exit. The status endpoint requires a live connection
+in every active pool and returns 503 during drain.
 
 ## The file descriptor hazard
 

@@ -8,7 +8,7 @@
 
 use std::convert::Infallible;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use phrust_php::Interpreter;
 
@@ -29,6 +29,10 @@ pub struct ZygoteConfig {
     pub docroot: Option<PathBuf>,
     /// Unix socket children accept connections on.
     pub socket_path: PathBuf,
+    /// Socket held open by each child after it enters the accept loop.
+    pub ready_socket: Option<PathBuf>,
+    /// Maximum wall-clock time allowed per PHP request in seconds.
+    pub request_timeout: u32,
     /// Address each child binds itself, with `SO_REUSEPORT`.
     ///
     /// When set, the master is not in the request path at all: the kernel hands
@@ -105,14 +109,22 @@ pub enum ZygoteError {
 /// process copies only the calling thread, leaving any lock held by another
 /// thread permanently locked in the child. phrust's entire design depends on
 /// this function running in a process that has never started a thread.
-pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
+pub fn run(config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
+    run_with_ini_file(config, None)
+}
+
+/// Runs a zygote with an optional primary PHP configuration file.
+/// The single-threaded startup contract of [`run`] applies here too.
+pub fn run_with_ini_file(
+    mut config: ZygoteConfig,
+    ini_file: Option<&Path>,
+) -> Result<Infallible, ZygoteError> {
     resolve_paths(&mut config)?;
 
-    let engine = Interpreter::boot(&config.ini)?;
+    let engine = Interpreter::boot_with_ini_file(&config.ini, ini_file)?;
     prepare_children(engine, &config)?;
 
-    // Bound after any boot script, so the socket appearing on disk is a
-    // readiness signal the master can wait on.
+    // Binding confirms zygote startup. Serving children report separately.
     let _ = std::fs::remove_file(&config.socket_path);
     let listener = UnixListener::bind(&config.socket_path)?;
 
@@ -122,7 +134,7 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
         requests_per_child = config.requests_per_child,
         preboot = config.preboot,
         socket = %config.socket_path.display(),
-        "zygote ready"
+        "zygote socket bound"
     );
 
     if config.preboot && config.isolation.needs_worker_script() {
@@ -138,11 +150,12 @@ pub fn run(mut config: ZygoteConfig) -> Result<Infallible, ZygoteError> {
         unsafe { libc::_exit(code) }
     }
 
+    let mut started = std::collections::HashMap::new();
     for _ in 0..config.children {
-        spawn_child(&listener, &config)?;
+        started.insert(spawn_child(&listener, &config)?, std::time::Instant::now());
     }
 
-    supervise(&listener, &config)
+    supervise(&listener, &config, started)
 }
 
 /// Makes every configured path absolute.
@@ -170,11 +183,12 @@ fn resolve_paths(config: &mut ZygoteConfig) -> Result<(), ZygoteError> {
 
 /// Resolves one configured path, saying which one it was if it cannot be.
 fn resolve(path: &std::path::Path, role: &'static str) -> Result<PathBuf, ZygoteError> {
-    path.canonicalize().map_err(|source| ZygoteError::UnreadablePath {
-        role,
-        path: path.display().to_string(),
-        source,
-    })
+    path.canonicalize()
+        .map_err(|source| ZygoteError::UnreadablePath {
+            role,
+            path: path.display().to_string(),
+            source,
+        })
 }
 
 /// Prepares whatever the children are going to inherit.
@@ -213,7 +227,8 @@ fn prepare_children(
         }
 
         // Refuse to serve rather than let every child share one connection.
-        if let Some(report) = crate::fdcheck::sockets_opened_between("boot script", &before, &after) {
+        if let Some(report) = crate::fdcheck::sockets_opened_between("boot script", &before, &after)
+        {
             return Err(ZygoteError::BootOpenedSockets(report));
         }
     }
@@ -251,8 +266,8 @@ fn crash_loop_pause(immediate_exits: u32) -> std::time::Duration {
     let Some(over) = immediate_exits.checked_sub(CRASH_LOOP_AFTER) else {
         return std::time::Duration::ZERO;
     };
-    let pause = std::time::Duration::from_millis(50)
-        .saturating_mul(2u32.saturating_pow(over.min(6)));
+    let pause =
+        std::time::Duration::from_millis(50).saturating_mul(2u32.saturating_pow(over.min(6)));
     pause.min(CRASH_LOOP_MAX_PAUSE)
 }
 
@@ -268,7 +283,11 @@ fn spawn_retry_pause(attempt: u32) -> std::time::Duration {
 }
 
 /// Replaces children as they exit. Never returns under normal operation.
-fn supervise(listener: &UnixListener, config: &ZygoteConfig) -> Result<Infallible, ZygoteError> {
+fn supervise(
+    listener: &UnixListener,
+    config: &ZygoteConfig,
+    mut births: std::collections::HashMap<libc::pid_t, std::time::Instant>,
+) -> Result<Infallible, ZygoteError> {
     let mut forks: u64 = 0;
     let mut fork_nanos: u128 = 0;
 
@@ -277,7 +296,6 @@ fn supervise(listener: &UnixListener, config: &ZygoteConfig) -> Result<Infallibl
     // throttle the server for doing exactly what it was configured to do.
     let resident = config.isolation == Isolation::Worker;
     let mut immediate_exits: u32 = 0;
-    let mut last_replacement = std::time::Instant::now();
 
     loop {
         let mut status: libc::c_int = 0;
@@ -301,7 +319,11 @@ fn supervise(listener: &UnixListener, config: &ZygoteConfig) -> Result<Infallibl
         // work: a worker script that returns before reaching its loop exits
         // immediately, and the zygote would re-fork it as fast as the kernel
         // allows, forever, while every request hung.
-        if resident && last_replacement.elapsed() < RESIDENT_CHILD_LIFETIME {
+        let Some(birth) = births.remove(&pid) else {
+            continue;
+        };
+        let planned = libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+        if resident && !planned && birth.elapsed() < RESIDENT_CHILD_LIFETIME {
             immediate_exits += 1;
             let pause = crash_loop_pause(immediate_exits);
             if !pause.is_zero() {
@@ -326,12 +348,17 @@ fn supervise(listener: &UnixListener, config: &ZygoteConfig) -> Result<Infallibl
         // takes the whole pool down with the zygote, so a transient EAGAIN
         // under a container's pids limit would cost every child mid-request.
         let mut attempt: u32 = 0;
-        while let Err(error) = spawn_child(listener, config) {
-            attempt += 1;
-            tracing::error!(%error, attempt, "cannot fork a replacement child; retrying");
-            std::thread::sleep(spawn_retry_pause(attempt));
-        }
-        last_replacement = std::time::Instant::now();
+        let replacement = loop {
+            match spawn_child(listener, config) {
+                Ok(pid) => break pid,
+                Err(error) => {
+                    attempt += 1;
+                    tracing::error!(%error, attempt, "cannot fork a replacement child; retrying");
+                    std::thread::sleep(spawn_retry_pause(attempt));
+                }
+            }
+        };
+        births.insert(replacement, std::time::Instant::now());
         fork_nanos += started.elapsed().as_nanos();
         forks += 1;
         if forks.is_multiple_of(200) {

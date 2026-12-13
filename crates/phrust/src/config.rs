@@ -5,6 +5,7 @@
 //! silent no-op — a typo in a security-relevant setting must not look like it
 //! worked.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,8 @@ pub struct Config {
     /// Worker pool sizing.
     #[serde(default)]
     pub pool: Pool,
+    /// Optional worker-shared cache and session storage.
+    pub store: Option<phrust_store::Config>,
 }
 
 /// `[server]`
@@ -57,6 +60,9 @@ pub struct Server {
     /// `0` stops immediately, dropping whatever was in flight.
     #[serde(default = "default_shutdown_grace")]
     pub shutdown_grace: u64,
+    /// Wall-clock limit in seconds for each PHP request.
+    #[serde(default = "default_request_timeout")]
+    pub request_timeout: u32,
 }
 
 /// `[php]`
@@ -77,6 +83,11 @@ pub struct Php {
     /// The application owns the request loop and calls
     /// `phrust_handle_request()`; nothing between requests rebuilds it.
     pub worker: Option<PathBuf>,
+    /// Main PHP configuration file. Relative paths in TOML use the config directory.
+    pub ini_file: Option<PathBuf>,
+    /// Typed TOML settings compiled once into the startup overrides.
+    #[serde(default)]
+    directives: BTreeMap<String, toml::Value>,
     /// Newline-separated ini overrides.
     #[serde(default)]
     pub ini: String,
@@ -223,6 +234,8 @@ pub struct Pool {
     /// `fork-per-request`. Pinning it to `1` under `worker` would fork a child
     /// per request anyway and lose the only thing that model is for.
     pub requests_per_child: Option<u32>,
+    /// Retire a resident worker when its PHP heap reaches this many MiB.
+    pub recycle_memory_mib: Option<usize>,
     /// How a request is isolated from the next one.
     #[serde(default, deserialize_with = "deserialize_isolation")]
     pub mode: Isolation,
@@ -234,6 +247,9 @@ pub struct Pool {
     /// more than two cores while the children idled a quarter of the time.
     #[serde(default)]
     pub direct: bool,
+    /// Run PHP worker threads inside the HTTP process with a ZTS build.
+    #[serde(default)]
+    pub in_process: bool,
     /// Boot the worker script in the zygote and fork children into it.
     ///
     /// Worker mode otherwise boots the application once per child, so N workers
@@ -289,6 +305,10 @@ fn yes() -> bool {
     true
 }
 /// Long enough for a slow page, short enough that a deploy ends.
+fn default_request_timeout() -> u32 {
+    60
+}
+
 fn default_shutdown_grace() -> u64 {
     30
 }
@@ -296,7 +316,6 @@ fn default_shutdown_grace() -> u64 {
 fn default_children() -> usize {
     4
 }
-
 
 impl Default for Php {
     /// Serde's field defaults apply only when deserializing, so a derived
@@ -310,6 +329,8 @@ impl Default for Php {
             handler: None,
             boot: None,
             worker: None,
+            ini_file: None,
+            directives: BTreeMap::new(),
             ini: String::new(),
         }
     }
@@ -321,6 +342,7 @@ impl Default for Server {
             listen: default_listen(),
             status_listen: None,
             shutdown_grace: default_shutdown_grace(),
+            request_timeout: default_request_timeout(),
         }
     }
 }
@@ -334,6 +356,64 @@ impl Default for Routing {
         }
     }
 }
+
+/// Keep strings literal when the PHP INI scanner sees them. In particular,
+/// do not expand constants, environment variables or embedded comments.
+fn append_directive(ini: &mut String, key: &str, value: toml::Value) -> Result<(), String> {
+    let invalid = |reason: &str| format!("invalid [php.directives] key {key:?}: {reason}");
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+        || matches!(
+            key.to_ascii_lowercase().as_str(),
+            "on" | "off" | "true" | "false" | "yes" | "no" | "none" | "null"
+        )
+    {
+        return Err(invalid(
+            "expected a PHP directive name, for example \"opcache.enable\"",
+        ));
+    }
+
+    if !ini.is_empty() && !ini.ends_with('\n') {
+        ini.push('\n');
+    }
+    ini.push_str(key);
+    ini.push('=');
+    match value {
+        toml::Value::Boolean(v) => ini.push(if v { '1' } else { '0' }),
+        toml::Value::Integer(v) => ini.push_str(&v.to_string()),
+        toml::Value::Float(v) if v.is_finite() => ini.push_str(&v.to_string()),
+        toml::Value::String(v) => {
+            if v.contains(['\r', '\n', '\0']) {
+                return Err(invalid(
+                    "strings must be single-line and contain no NUL bytes",
+                ));
+            }
+            ini.push('"');
+            for c in v.chars() {
+                if matches!(c, '\\' | '"' | '$') {
+                    ini.push('\\');
+                }
+                ini.push(c);
+            }
+            ini.push('"');
+        }
+        toml::Value::Table(_) => {
+            return Err(invalid(
+                "nested tables are unsupported. Quote dotted keys, e.g. \"opcache.enable\" = true",
+            ));
+        }
+        _ => {
+            return Err(invalid(
+                "expected a string, boolean, integer or finite float",
+            ));
+        }
+    }
+    ini.push('\n');
+    Ok(())
+}
+
 /// Lines in `php.ini` that PHP will not understand.
 ///
 /// PHP's ini format takes `key = value` and `;` comments. A `#` comment — the
@@ -347,7 +427,7 @@ pub fn suspect_ini_lines(ini: &str) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with(';'))
         .filter(|line| {
             // A directive is `name = value`, where the name is what PHP accepts
-            // for one: letters, digits, dots and underscores.
+            // for one: letters, digits, dots, hyphens and underscores.
             match line.split_once('=') {
                 None => true,
                 Some((name, _)) => {
@@ -355,7 +435,7 @@ pub fn suspect_ini_lines(ini: &str) -> Vec<String> {
                     name.is_empty()
                         || !name
                             .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
                 }
             }
         })
@@ -368,8 +448,10 @@ impl Default for Pool {
         Self {
             children: default_children(),
             requests_per_child: None,
+            recycle_memory_mib: None,
             mode: Isolation::default(),
             direct: false,
+            in_process: false,
             preboot: false,
             fallback_children: 0,
             route: Vec::new(),
@@ -390,23 +472,83 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        Self::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+        let mut config =
+            Self::decode(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        if let Some(file) = &mut config.php.ini_file
+            && file.is_relative()
+            && !file.as_os_str().is_empty()
+            && let Some(base) = path.parent()
+        {
+            *file = base.join(&*file);
+        }
+        // Validate the effective file after the CLI has applied --php-ini.
+        Ok(config)
+    }
+
+    fn decode(text: &str) -> Result<Self, String> {
+        let mut config: Self = toml::from_str(text).map_err(|error| error.to_string())?;
+        let php = &mut config.php;
+        if php.ini.contains('\0') {
+            return Err("php.ini cannot contain a NUL byte".into());
+        }
+        for (key, value) in std::mem::take(&mut php.directives) {
+            append_directive(&mut php.ini, &key, value)?;
+        }
+        Ok(config)
     }
 
     /// Parses configuration from TOML text.
+    #[cfg(test)]
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+        let config = Self::decode(text)?;
         config.validate()?;
         Ok(config)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(path) = &self.php.ini_file {
+            let error = |e| format!("cannot read php.ini_file '{}': {e}", path.display());
+            if !path.metadata().map_err(error)?.is_file() {
+                return Err(format!(
+                    "php.ini_file '{}' must be a regular file",
+                    path.display()
+                ));
+            }
+            std::fs::File::open(path).map_err(error)?;
+        }
+        if let Some(store) = &self.store {
+            store
+                .validate(self.pool.in_process)
+                .map_err(|e| e.to_string())?;
+        }
         match (&self.php.docroot, &self.php.handler) {
             (None, None) => return Err("set either php.docroot or php.handler".to_owned()),
             (Some(_), Some(_)) => {
                 return Err("set php.docroot or php.handler, not both".to_owned());
             }
             _ => {}
+        }
+        if self.pool.children == 0 || self.pool.route.iter().any(|route| route.children == 0) {
+            return Err("pool and route children must be positive".into());
+        }
+        if let Some(mib) = self.pool.recycle_memory_mib
+            && (self.pool.mode != Isolation::Worker || mib == 0 || mib > isize::MAX as usize >> 20)
+        {
+            return Err("pool.recycle_memory_mib requires worker mode and a positive size that fits the address space".into());
+        }
+        if self.server.request_timeout == 0 {
+            return Err("request_timeout must be positive".into());
+        }
+        if self.pool.in_process {
+            if self.pool.mode != Isolation::Worker || self.php.worker.is_none() {
+                return Err("in-process mode requires --mode worker and --worker".into());
+            }
+            if self.pool.direct || self.pool.preboot || self.php.boot.is_some() {
+                return Err("in-process mode cannot use direct, preboot or a boot script".into());
+            }
+            if self.pool.fallback_children != 0 || !self.pool.route.is_empty() {
+                return Err("in-process mode supports one worker pool. Remove pool.route and fallback_children".into());
+            }
         }
         for route in &self.pool.route {
             // A prefix is matched against the request path, and every request
@@ -472,6 +614,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn in_process_requires_a_single_worker_pool() {
+        let base = "[php]\nhandler='index.php'\nworker='worker.php'\n[pool]\nin_process=true\n";
+        assert!(Config::parse(base).is_err());
+        let worker = format!("{base}mode='worker'\n");
+        assert!(Config::parse(&worker).unwrap().pool.in_process);
+        assert!(!Config::default().pool.in_process);
+        for conflict in [
+            "direct=true",
+            "preboot=true",
+            "fallback_children=1",
+            "[[pool.route]]\nprefix='/more'\nworker='other.php'",
+        ] {
+            assert!(Config::parse(&format!("{worker}{conflict}")).is_err());
+        }
+    }
+
+    #[test]
     fn the_defaults_used_without_a_config_file_are_the_same_as_with_one() {
         // Regression: `Php` derived Default, so running without --config left
         // the front controller name empty and every request 404'd, while a
@@ -510,20 +669,29 @@ mod tests {
         let worker = Config::parse("[php]\ndocroot = \"/a\"\n\n[pool]\nmode = \"worker\"\n")
             .expect("parses");
         assert_eq!(worker.pool.mode, Isolation::Worker);
-        assert_eq!(worker.pool.requests_per_child(), 0, "workers must not recycle by default");
+        assert_eq!(
+            worker.pool.requests_per_child(),
+            0,
+            "workers must not recycle by default"
+        );
 
-        let forking = Config::parse(
-            "[php]\ndocroot = \"/a\"\n\n[pool]\nmode = \"fork-per-request\"\n",
-        )
-        .expect("parses");
+        let forking =
+            Config::parse("[php]\ndocroot = \"/a\"\n\n[pool]\nmode = \"fork-per-request\"\n")
+                .expect("parses");
         assert_eq!(forking.pool.mode, Isolation::ForkPerRequest);
-        assert_eq!(forking.pool.requests_per_child(), 1, "a forked child serves one request");
+        assert_eq!(
+            forking.pool.requests_per_child(),
+            1,
+            "a forked child serves one request"
+        );
 
-        let pinned = Config::parse(
-            "[php]\ndocroot = \"/a\"\n\n[pool]\nrequests_per_child = 500\n",
-        )
-        .expect("parses");
-        assert_eq!(pinned.pool.requests_per_child(), 500, "an explicit value wins");
+        let pinned = Config::parse("[php]\ndocroot = \"/a\"\n\n[pool]\nrequests_per_child = 500\n")
+            .expect("parses");
+        assert_eq!(
+            pinned.pool.requests_per_child(),
+            500,
+            "an explicit value wins"
+        );
     }
 
     #[test]
@@ -578,7 +746,10 @@ mod tests {
 
         assert_eq!(config.server.listen.to_string(), "127.0.0.1:9000");
         assert_eq!(config.php.index, "app.php");
-        assert_eq!(config.php.boot.as_deref(), Some(Path::new("/srv/app/warm.php")));
+        assert_eq!(
+            config.php.boot.as_deref(),
+            Some(Path::new("/srv/app/warm.php"))
+        );
         assert_eq!(config.php.ini, "memory_limit=512M");
         assert!(!config.routing.discover);
         assert!(!config.routing.static_files);
@@ -606,7 +777,10 @@ mod tests {
     fn an_unknown_section_is_an_error() {
         let error = Config::parse("[php]\ndocroot = \"/a\"\n\n[cache]\nsize = 1\n")
             .expect_err("must be refused");
-        assert!(error.contains("cache"), "the error must name the section: {error}");
+        assert!(
+            error.contains("cache"),
+            "the error must name the section: {error}"
+        );
     }
 
     #[test]
@@ -631,7 +805,10 @@ mod tests {
             "[php]\ndocroot = \"/a\"\n\n[[pool.route]]\nprefix = \"rest/\"\nworker = \"/w.php\"\n",
         )
         .expect_err("must be refused");
-        assert!(error.contains("rest/"), "the error must name the prefix: {error}");
+        assert!(
+            error.contains("rest/"),
+            "the error must name the prefix: {error}"
+        );
     }
 
     #[test]
@@ -659,10 +836,15 @@ mod tests {
         let disarmed = config.direct_disarms();
         assert_eq!(disarmed.len(), 3, "{disarmed:?}");
         assert!(
-            disarmed.iter().any(|d| d.contains("pool.fallback_children")),
+            disarmed
+                .iter()
+                .any(|d| d.contains("pool.fallback_children")),
             "{disarmed:?}"
         );
-        assert!(disarmed.iter().any(|d| d.contains("pool.route")), "{disarmed:?}");
+        assert!(
+            disarmed.iter().any(|d| d.contains("pool.route")),
+            "{disarmed:?}"
+        );
         assert!(
             disarmed.iter().any(|d| d.contains("server.shutdown_grace")),
             "{disarmed:?}"
@@ -690,6 +872,92 @@ mod tests {
     }
 
     #[test]
+    fn typed_directives_follow_raw_ini_in_stable_order() {
+        let config = Config::parse(
+            r#"
+            [php]
+            docroot = "/app"
+            ini = "memory_limit=64M\n; no trailing newline"
+            [php.directives]
+            "session.gc_maxlifetime" = 7200
+            memory_limit = "512M"
+            "opcache.enable" = true
+            display_errors = false
+            precision = -1
+            "test.float" = 0.125
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.php.ini,
+            concat!(
+                "memory_limit=64M\n; no trailing newline\n",
+                "display_errors=0\nmemory_limit=\"512M\"\nopcache.enable=1\n",
+                "precision=-1\nsession.gc_maxlifetime=7200\ntest.float=0.125\n",
+            )
+        );
+        assert!(suspect_ini_lines(&config.php.ini).is_empty());
+    }
+
+    #[test]
+    fn directive_strings_round_trip_as_literals() {
+        let config = Config::parse(
+            r#"
+            [php]
+            docroot = "/app"
+            [php.directives]
+            user_agent = 'a "quote"; $HOME = C:\path\'
+            "user_ini.filename" = ""
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.php.ini,
+            concat!(
+                "user_agent=\"a \\\"quote\\\"; \\$HOME = C:\\\\path\\\\\"\n",
+                "user_ini.filename=\"\"\n",
+            )
+        );
+    }
+
+    #[test]
+    fn invalid_directives_explain_which_key_to_fix() {
+        for (pair, hint) in [
+            ("opcache.enable=true", "Quote dotted keys"),
+            ("'bad key'=true", "bad key"),
+            ("'bad=name'=true", "bad=name"),
+            ("'item[]'=1", "item[]"),
+            ("'OFF'=1", "OFF"),
+            ("''=1", "directive name"),
+            ("a=['b']", "finite float"),
+            ("b=2026-01-01", "finite float"),
+            ("c=inf", "finite float"),
+            ("d=nan", "finite float"),
+            ("user_agent=\"first\\nsecond\"", "single-line"),
+            ("user_agent=\"first\\rsecond\"", "single-line"),
+            ("user_agent=\"first\\u0000second\"", "NUL"),
+        ] {
+            let input = format!("[php]\ndocroot='/app'\n[php.directives]\n{pair}");
+            let error = Config::parse(&input).unwrap_err();
+            assert!(
+                error.contains("php.directives") && error.contains(hint),
+                "{pair}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_ini_remains_byte_for_byte_compatible() {
+        let config =
+            Config::parse("[php]\nhandler='index.php'\nini='error_reporting=E_ALL & ~E_NOTICE'")
+                .unwrap();
+        assert_eq!(config.php.ini, "error_reporting=E_ALL & ~E_NOTICE");
+        assert!(config.php.ini_file.is_none());
+        let err = Config::parse("[php]\nhandler='index.php'\nini=\"bad\\u0000value\"").unwrap_err();
+        assert!(err.contains("NUL"));
+    }
+
+    #[test]
     fn a_hash_comment_in_php_ini_is_reported() {
         // This cost an afternoon: opcache.jit sat after a "#" comment and was
         // never applied, while the server started happily and reported the
@@ -708,7 +976,11 @@ mod tests {
                    opcache.jit_buffer_size=64M\n\
                    \n\
                    auto_globals_jit=0\n";
-        assert!(suspect_ini_lines(ini).is_empty(), "{:?}", suspect_ini_lines(ini));
+        assert!(
+            suspect_ini_lines(ini).is_empty(),
+            "{:?}",
+            suspect_ini_lines(ini)
+        );
     }
 
     #[test]

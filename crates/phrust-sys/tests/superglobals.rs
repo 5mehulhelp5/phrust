@@ -22,7 +22,10 @@ fn base(method: &str, uri: &str, query: &str) -> RequestInfo {
             ("QUERY_STRING".into(), query.into()),
             ("SCRIPT_NAME".into(), "/dump.php".into()),
             ("SERVER_PROTOCOL".into(), "HTTP/1.1".into()),
-            ("SERVER_SOFTWARE".into(), "phrust/0.1.0".into()),
+            (
+                "SERVER_SOFTWARE".into(),
+                concat!("phrust/", env!("CARGO_PKG_VERSION")).into(),
+            ),
             ("REMOTE_ADDR".into(), "10.0.0.7".into()),
         ],
         body: Vec::new(),
@@ -81,9 +84,10 @@ fn superglobals_are_per_request_and_do_not_leak() {
     let mut second = base("POST", "/checkout", "");
     second.content_type = Some("application/x-www-form-urlencoded".into());
     second.body = b"name=jakub&qty=3".to_vec();
-    second
-        .server_vars
-        .push(("CONTENT_TYPE".into(), "application/x-www-form-urlencoded".into()));
+    second.server_vars.push((
+        "CONTENT_TYPE".into(),
+        "application/x-www-form-urlencoded".into(),
+    ));
 
     let (status, _, body) = serve(&second);
 
@@ -98,4 +102,29 @@ fn superglobals_are_per_request_and_do_not_leak() {
         "$_COOKIE leaked between requests"
     );
     assert_eq!(field(&body, "hdr"), "-", "$_SERVER leaked between requests");
+
+    // Force both descriptor and string storage to grow, then reuse the
+    // storage. PHP normalizes dots, and the last duplicate wins.
+    let mut large = base("GET", "/large", "");
+    for i in 0..150 {
+        large
+            .server_vars
+            .push((format!("HTTP_X_{i}"), "v".repeat(1024)));
+    }
+    large.server_vars.extend([
+        ("HTTP_X_TEST".into(), "first".into()),
+        ("HTTP_X.TEST".into(), "normalized\0ignored".into()),
+    ]);
+    let (_, _, body) = serve(&large);
+    assert_eq!(field(&body, "hdr"), "normalized");
+    let mut small = base("GET", "/small", "");
+    small.server_vars.extend([
+        ("HTTP_X_TEST".into(), "duplicate".into()),
+        ("HTTP_X_TEST".into(), "last".into()),
+    ]);
+    let (_, _, body) = serve(&small);
+    assert_eq!(field(&body, "hdr"), "last");
+    assert_eq!(field(&body, "uri"), "/small");
+    let (_, _, body) = serve(&base("GET", "/", ""));
+    assert_eq!(field(&body, "hdr"), "-");
 }
