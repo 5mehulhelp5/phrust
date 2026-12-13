@@ -15,7 +15,7 @@
   <link rel="alternate" type="<?= $alternate === '/llms.txt' ? 'text/plain' : 'text/markdown' ?>" href="<?= h($alternate) ?>">
   <link rel="preload" href="/assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <script>try { document.documentElement.dataset.theme = localStorage.getItem('phrust-theme') || 'light' } catch {}</script>
-  <link rel="stylesheet" href="/assets/site.css?v=<?= VERSION ?>-3">
+  <link rel="stylesheet" href="/assets/site.css?v=<?= VERSION ?>-4">
   <script src="/assets/site.js?v=<?= VERSION ?>-2" defer></script>
 </head>
 <body>

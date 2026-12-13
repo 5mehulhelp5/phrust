@@ -84,6 +84,21 @@ const { chromium } = require('playwright'),
         await click('.mobile-menu');
         await click('#navigation a[href="/compare"]');
         assert.match(await text('h1'), /Phrust vs FrankenPHP/);
+        const workers = page.locator('#worker-code .snippet');
+        assert.equal(await workers.count(), 2);
+        for (const [i, server] of ['phrust', 'frankenphp'].entries()) {
+            const worker = workers.nth(i);
+            assert.equal(await worker.locator('mark').innerText(), server + '_handle_request');
+            await worker.locator('.copy').click();
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+                await worker.locator('code').textContent());
+        }
+        assert.equal(await page.locator('#gallery img').count(), 4);
+        await page.locator('#gallery').scrollIntoViewIfNeeded();
+        assert(await page.locator('#gallery img').evaluateAll(async images => {
+            await Promise.all(images.map(img => img.decode()));
+            return images.every(img => img.naturalWidth === 1270 && img.naturalHeight === 760);
+        }));
         assert.equal(await page.locator('.worker .running:visible').count(), 4);
         await page.check('#crash');
         assert.equal(await page.locator('.separate .running:visible').count(), 1);
@@ -96,7 +111,7 @@ const { chromium } = require('playwright'),
             await img.decode();
             return img.naturalWidth > 0;
         }));
-        for (const path of ['/about', '/', '/docs/configuration', '/benchmarks?metric=cycles_per_request']) {
+        for (const path of ['/about', '/', '/compare', '/docs/configuration', '/benchmarks?metric=cycles_per_request']) {
             await page.goto(base + path);
             await page.evaluate(() => document.fonts.ready);
             for (const width of [320, 390, 741, 901, 980, 1111, 1400]) {
@@ -127,6 +142,7 @@ const { chromium } = require('playwright'),
         assert.match(await nojs.locator('h1').innerText(), /Worker mode/);
         await nojs.click('a[href="/compare#test"]');
         assert.match(await nojs.locator('#test').innerText(), /1 → 1 → 2/);
+        assert.equal(await nojs.locator('#worker-code pre').count(), 2);
         await nojs.check('#crash');
         assert.equal(await nojs.locator('.shared .running:visible').count(), 0);
         await nojs.click('#navigation a[href="/about"]');

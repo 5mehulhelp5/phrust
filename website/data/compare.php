@@ -14,7 +14,24 @@ foreach ($measurements['routes'] as $route) {
 
 return [
     'title' => 'Phrust vs FrankenPHP',
-    'lead' => 'Both servers keep PHP applications warm and reset PHP sessions between requests. Phrust can isolate each worker in a separate process. FrankenPHP and Phrust’s in-process mode use threads in one process.',
+    'lead' => 'Both servers create the PHP handler once per worker. On each request the runtime calls it with fresh request data. Only the name of the loop function changes in this example.',
+    'workers' => [
+        'Phrust' => [
+            'code' => rtrim(file_get_contents(__DIR__.'/worker-comparison/phrust/index.php')),
+            'description' => 'Each worker runs in a separate process by default. Use `--in-process` to run PHP threads inside the Rust server.',
+        ],
+        'FrankenPHP' => [
+            'code' => rtrim(file_get_contents(__DIR__.'/worker-comparison/frankenphp/index.php')),
+            'description' => 'Each worker runs on a dedicated PHP thread inside Caddy. Go dispatches incoming requests to the workers.',
+        ],
+    ],
+    'example' => '/assets/phrust-worker-comparison.zip',
+    'gallery' => [
+        '/assets/gallery/04-phrust-worker-code.png' => 'PHP workers side by side',
+        '/assets/gallery/02-phrust-vs-frankenphp.png' => 'Worker benchmarks',
+        '/assets/gallery/01-phrust-php-in-rust.png' => 'The PHP server built in Rust',
+        '/assets/gallery/03-phrust-quick-start.png' => 'Quick start',
+    ],
     'sections' => [
         'processes' => [
             'Process isolation',
@@ -44,26 +61,12 @@ return [
         ],
         'test' => [
             'Try two visitors on one worker',
-            'Save this as `index.php` in an empty directory. The worker deliberately leaves the session open so the runtime has to finish it. A boot ID shows whether all three requests reached the same application instance.',
-            ['PHP', <<<'PHP'
-<?php
-$boot = bin2hex(random_bytes(4));
-$visit = static function () use ($boot): void {
-    session_start();
-    $_SESSION['visits'] = ($_SESSION['visits'] ?? 0) + 1;
-    printf("%s visits=%d\n", $boot, $_SESSION['visits']);
-};
-
-if (function_exists('phrust_handle_request')) {
-    while (phrust_handle_request($visit)) {}
-} else {
-    while (frankenphp_handle_request($visit)) {}
-}
-PHP],
-            'Run one server at a time from that directory with a writable PHP session directory. For Phrust use the following command.',
-            ['Shell', 'phrust serve --listen 127.0.0.1:8181 --docroot . --mode worker --worker index.php --children 1'],
-            'For FrankenPHP use the same file and one worker.',
-            ['Shell', 'frankenphp php-server --listen 127.0.0.1:8181 --root . --worker "$PWD/index.php,1"'],
+            'The code above creates `$boot` once per worker. On every request, `session_start()` loads the visitor’s counter. The response prints the boot ID and the new count. Both servers finish the open PHP session when the response ends.',
+            'Unpack the example ZIP. With both servers, Bash and curl on your PATH, run `bash test.sh` from the extracted directory to test all three configurations. Phrust needs a thread-safe PHP build for the in-process test.',
+            'To run the example manually, start one server at a time from the extracted directory. Start with one Phrust process worker. Append `--in-process` to the serve command to use a PHP thread instead.',
+            ['Shell', '(cd phrust && phrust serve --listen 127.0.0.1:8181 --docroot . --mode worker --worker index.php --children 1)'],
+            'For FrankenPHP, run one worker on the same address.',
+            ['Shell', '(cd frankenphp && frankenphp php-server --listen 127.0.0.1:8181 --root . --worker "$PWD/index.php,1")'],
             'From a second terminal, send three requests. The first and last share a cookie jar. The middle request starts a new session.',
             ['Shell', <<<'SH'
 jar=$(mktemp)
@@ -74,7 +77,7 @@ curl -fsS -b "$jar" "$url"
 rm -- "$jar"
 SH],
             'Expect one boot ID and visit counts of `1 → 1 → 2`. The middle result checks isolation. The final result checks persistence. If the ID changes, repeat with one worker and check for restarts.',
-            'We observed this sequence locally with Phrust process workers, Phrust in-process workers and FrankenPHP 1.12.6. This checks PHP’s file sessions. Repeat it with your own handler and test the application’s cart separately.',
+            'We verified this sequence with Phrust 1.0.0-rc1 on PHP 8.5.13 ZTS in both worker modes and FrankenPHP 1.12.7 on PHP 8.5.9 ZTS. This checks PHP’s file sessions. Repeat it with your own handler and test the application’s cart separately.',
         ],
         'performance' => [
             'What the benchmarks measure',

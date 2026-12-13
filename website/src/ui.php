@@ -53,11 +53,15 @@ function copyButton(): string
         . icon('copy', 17) . icon('check', 17) . '</button>';
 }
 
-function snippet(string $lang, string $text): string
+function snippet(string $lang, string $text, string $highlight = ''): string
 {
     $lines = [];
     foreach (explode("\n", $text) as $line) {
         $markup = h($line);
+        if ($highlight !== '') {
+            $term = h($highlight);
+            $markup = str_replace($term, '<mark>'.$term.'</mark>', $markup);
+        }
         if ($lang === 'Shell' && $line !== '' && !str_starts_with($line, '#') && !str_starts_with($line, ' ')) {
             $markup = '<span class="command">' . $markup . '</span>';
         } elseif (str_starts_with($line, '#')) {

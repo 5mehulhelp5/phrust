@@ -8,6 +8,7 @@ import re
 from statistics import median
 import sys
 import tomllib
+import zipfile
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
@@ -105,7 +106,7 @@ def check_pages():
     for url in assets | {'/assets/fonts/geist-mono.woff2'}:
         assert url.startswith('/assets/')
         get(url, {'.svg': 'image/svg+xml', '.css': 'text/css', '.js': 'text/javascript',
-                  '.woff2': 'font/woff2', '.jpg': 'image/jpeg'}['.' + urlsplit(url).path.split('.')[-1]])
+                  '.woff2': 'font/woff2', '.jpg': 'image/jpeg', '.png': 'image/png'}['.' + urlsplit(url).path.split('.')[-1]])
     assert f'Sitemap: {ORIGIN}/sitemap.xml'.encode() in get('/robots.txt', 'text/plain')
     assert get('/not-a-page', status=404)
     assert 'docker run' in Page('/?setup=docker').body
@@ -132,6 +133,18 @@ def check_data():
     assert '| Decision | Phrust | FrankenPHP |' in comparison
     assert '1 → 1 → 2' in comparison and 'session_start()' in comparison
     html = get('/compare').decode()
+    download = '/assets/phrust-worker-comparison.zip'
+    assert download in html and ORIGIN + download in comparison
+    with zipfile.ZipFile(io.BytesIO(get(download, 'application/zip'))) as archive:
+        assert archive.testzip() is None and 'test.sh' in archive.namelist()
+        for server in ('phrust', 'frankenphp'):
+            source = archive.read(server + '/index.php').decode().strip()
+            assert source in comparison
+            assert f'<mark>{server}_handle_request</mark>' in html
+    gallery = re.findall(r'<img src="(/assets/gallery/[^"]+\.png)"', html)
+    assert len(set(gallery)) == 4
+    for path in gallery:
+        assert ORIGIN + path in comparison and f'href="{path}"' in html
     home = get('/').decode()
     tables = dict(re.findall(r'<table data-usage="(\w+)">(.*?)</table>', home, re.S))
     units = {'pss_mib': 1, 'cycles_per_request': 0, 'cpu_us': 1}

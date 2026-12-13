@@ -85,6 +85,13 @@ extension versions in a clean Linux environment with no PHP installed.
   illustrates a process failure with CSS. Toggling it sends no requests.
   The author photo is a local copy of
   [Jakub Winkler’s GitHub avatar](https://github.com/jakwinkler).
+- `data/worker-comparison/` contains the two PHP examples displayed at
+  `/compare#worker-code`. Both HTML and Markdown read these files as text.
+  Run `bash test.sh` in that directory with Phrust ZTS and FrankenPHP on
+  your PATH. After changing any of the example files, rebuild the download
+  from the same directory with
+  `zip -X ../../public/assets/phrust-worker-comparison.zip README.md test.sh phrust/index.php frankenphp/index.php`.
+  The gallery at `/compare#gallery` serves four PNGs from `public/assets/gallery/`.
 - `data/benchmarks.json` contains 20 measured runs of the
   [RC1 worker benchmark](../docs/benchmarks.md#2026-12-13-rc1-worker-performance).
   Each run includes total hardware cycles, cycles per successful request,

@@ -233,6 +233,27 @@ tbody tr:hover {background:var(--soft)}
 .feature-page {max-width:1060px;padding:60px 0 84px}
 .feature-page h1 {letter-spacing:-.055em;font-weight:735}
 .feature-page>.lead {max-width:74ch}
+#worker-code,#gallery {margin-top:42px}
+#worker-code .section-top,.visit-test {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.worker-code-grid,.gallery-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;margin-top:22px}
+.worker-code-grid p {margin-top:14px;font-size:16px}
+.worker-code-grid pre {line-height:1.62;font-size:clamp(13px,1.26vw,16px)}
+.worker-code-grid mark {color:#ff986a;background:transparent;font-weight:680}
+.worker-code-grid>div+div mark {color:#d1ef77}
+.visit-test {margin-top:22px;padding:17px 20px;background:var(--soft);border-radius:10px;font-size:15px}
+.visit-test span {font:500 14px var(--mono);letter-spacing:-.025em}
+.visit-test b {color:var(--link)}
+#gallery {border-top:1px solid var(--line);padding-top:38px}
+.gallery-grid a {font-weight:570;letter-spacing:-.015em}
+.gallery-grid img {display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--line);margin-bottom:10px}
+.gallery-grid a:hover,.gallery-grid .icon {color:var(--link)}
+.gallery-grid .icon {vertical-align:middle}
+@media(max-width:980px) {
+  .worker-code-grid,.gallery-grid {grid-template-columns:minmax(0,1fr)}
+  .worker-code-grid pre {font-size:clamp(12.5px,2.4vw,16px);padding:14px}
+  .visit-test {align-items:start;flex-direction:column;padding:15px}
+  .visit-test span {font-size:clamp(11px,3vw,14px)}
+}
 .feature-body {display:grid;grid-template-columns:22% minmax(0,1fr);gap:7%;margin-top:54px}
 .feature-body nav {align-self:start;position:sticky;top:30px}
 .feature-body nav a {display:block;border-left:2px solid var(--line);font-size:14px;color:var(--body);padding:7px 14px}

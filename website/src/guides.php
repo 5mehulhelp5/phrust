@@ -34,6 +34,13 @@ function prose(string $text): string
 function markdown(array $page): string
 {
     $text = '# '.$page['title']."\n\n".$page['lead']."\n\n";
+    if (isset($page['workers'])) {
+        $text .= "## One PHP handler, two servers\n\n";
+        foreach ($page['workers'] as $name=>$example) {
+            $text .= "### $name\n\n".$example['description']."\n\n```php\n".$example['code']."\n```\n\n";
+        }
+        $text .= '[Examples and test (ZIP)]('.ORIGIN.$page['example'].")\n\n";
+    }
     foreach ($page['sections'] as $blocks) {
         $text .= '## '.array_shift($blocks)."\n\n";
         foreach ($blocks as $block) {
@@ -56,7 +63,7 @@ function markdown(array $page): string
             }
         }
     }
-    foreach (($page['profiles'] ?? []) + $page['links'] as $url=>$label) {
+    foreach (($page['profiles'] ?? []) + $page['links'] + ($page['gallery'] ?? []) as $url=>$label) {
         $text .= '- ['.$label.']('.(str_starts_with($url, '/') ? ORIGIN : '').$url.")\n";
     }
     return $text;
