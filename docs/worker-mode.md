@@ -60,6 +60,11 @@ worker boot IDs. Each of the four dedicated PHP threads boots its own
 application and enters the same `phrust_handle_request()` loop. Existing
 worker scripts and their application reset hooks still apply.
 
+The [eight-hour RC1 soak](benchmark-history.md#2026-12-14-zts-worker-and-memory-cache-soak)
+tested both continuous workers and workers that recycle every 5,000
+requests. [Run both configurations](shared-store.md#stability-and-performance-checks)
+when checking whether recycling masks memory growth in your application.
+
 The HTTP server handles keep-alive connections, routing, static files and
 body budgets. Each PHP thread takes its next request from a shared FIFO.
 When work is waiting, the thread starts the next request without waiting

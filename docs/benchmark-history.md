@@ -22,6 +22,7 @@ routes and load generators changed between experiments.
 - [In-process worker optimization](#in-process-workers-on-php-859)
 - [Session cleanup and shared storage](#2026-12-13-worker-session-cleanup-and-shared-storage)
   and [production hardening](#2026-12-13-production-hardening)
+- [Eight-hour ZTS worker and memory cache soak](#2026-12-14-zts-worker-and-memory-cache-soak)
 
 ## 2026-08-19 — walking skeleton
 
@@ -1264,3 +1265,35 @@ bodies matched and all four workers stayed booted on each route.
 Both medians were slightly lower. These short runs establish the size of
 the observed difference. Repeat longer runs on the target hardware to
 decide whether the difference is persistent.
+
+## 2026-12-14 ZTS worker and memory cache soak
+
+Both eight-hour runs passed. The four continuous workers served
+42,064,938 requests without restarting. In both runs the shared
+counter matched the client totals, all eight session sequences stayed
+intact and both servers passed readiness checks and shut down cleanly.
+
+| Worker lifetime | Requests | Worker boots | Cache evictions | Anonymous PSS at 1 min → 8 h (KiB) | Peak anonymous PSS (KiB) | Peak open FDs |
+|---|---:|---:|---:|---:|---:|---:|
+| 5,000 requests | 41,172,448 | 8,236 | 41,170,815 | 10,880 → 11,584 | 11,692 | 20 |
+| Continuous | 42,064,938 | 4 | 42,063,305 | 10,516 → 11,428 | 11,620 | 24 |
+
+The server counters recorded zero request failures, timeouts, queue
+rejections or rejected cache and session writes. We sampled memory and
+open file descriptors every 30 seconds. The peaks are sampled values.
+Worker boots count script instances that handled at least one client
+request. The final counter query is excluded from the request totals.
+
+The Linux x86-64 release of Phrust 1.0.0-rc1 used PHP 8.5.13 ZTS on
+Ubuntu 26.04.1 LTS. The two servers ran concurrently. Each shared a
+one-CPU quota with its load generator, so these rates are specific to
+the stability test. Each server used four PHP threads, eight HTTP clients,
+a 2 MiB cache with five-second expiry on payload keys and a 1 MiB session
+store. Each client maintained 8 KiB of session data.
+
+The results cover this workload. Test your application reset hooks,
+extensions and database connections separately. A native crash can still
+stop all workers in one process.
+
+[Hourly samples and final client counts](https://github.com/jakwinkler/phrust/blob/main/bench/results/2026-12-14-zts-soak.json)
+· [Reproduction steps](shared-store.md#stability-and-performance-checks)

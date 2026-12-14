@@ -275,21 +275,34 @@ benchmark creates a unique Redis key with a one-hour TTL. It writes raw
 
 ## Stability and performance checks
 
-Run the following inside the Linux ZTS development image after building
-the release. CI uses a 20-second smoke test. Set 86,400 seconds for a
-full day and retain the JSON lines for comparison over time.
+CI runs a 20-second smoke test for each worker lifetime. To reproduce the
+[eight-hour RC1 soak](benchmark-history.md#2026-12-14-zts-worker-and-memory-cache-soak),
+build the release inside the Linux ZTS development image and run these
+commands in separate terminals. Specify 86,400 seconds for a full day.
 
 ```bash
-python3 tests/store_soak.py target/zts/release/phrust 86400 > target/soak.jsonl
+python3 tests/store_soak.py target/zts/release/phrust 28800 > target/recycling.jsonl
+python3 tests/store_soak.py target/zts/release/phrust 28800 --requests-per-child 0 > target/continuous.jsonl
 ```
 
-Eight clients maintain distinct native sessions on four workers. Each
-worker recycles every 5,000 requests. A 2 MiB cache forces eviction of
-expiring keys while a permanent counter must match the exact number of
-successful responses. The test checks session continuity, table budgets,
-capacity failures, anonymous PSS and file descriptors. After warmup it
-fails at 16 MiB of additional anonymous PSS or more than 12 extra open
-descriptors. Adapt these budgets to the service during application testing.
+Each run has its own server, four in-process PHP threads and eight clients
+with distinct native sessions. By default, each PHP worker boots the script
+again after 5,000 requests. Setting `--requests-per-child 0` keeps the
+same four instances alive so regular recycling cannot hide memory growth.
+The test counts worker boots on the first request each instance serves.
+
+A 2 MiB cache forces eviction of expiring keys. A permanent counter must
+match the exact number of successful responses. The test checks session
+continuity, table budgets, rejected writes, dispatch failures, timeouts
+and queue rejections. For long runs, it samples the server every 30
+seconds. After the first minute it fails at 16 MiB of additional
+anonymous PSS or more than 12 extra open file descriptors. The final
+JSON line records `"passed": true` only after the counter checks,
+readiness check and graceful shutdown succeed.
+
+Keep the JSON lines and inspect the trend even if the run passes. A small
+steady increase can stay below the limit for hours. Repeat the test with
+your own application and its extensions before deploying.
 
 For a performance gate, run the store benchmark twice on the same host,
 PHP build, CPU assignment and storage device. Use distinct output directories.

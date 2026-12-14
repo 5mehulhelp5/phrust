@@ -92,6 +92,7 @@ jobs:
             python3 tests/php_ini.py target/zts/release/phrust --in-process
             python3 tests/store.py
             python3 tests/store_soak.py target/zts/release/phrust 20
+            python3 tests/store_soak.py target/zts/release/phrust 20 --requests-per-child 0
             python3 tests/store_adapters.py
           '
 
