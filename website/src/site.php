@@ -21,6 +21,31 @@ function report(): array
     return $data ??= json_decode(file_get_contents(ROOT.'/data/benchmarks.json'), true, flags: JSON_THROW_ON_ERROR);
 }
 
+function soakReport(): array
+{
+    static $data;
+    return $data ??= json_decode(file_get_contents(ROOT.'/data/soak.json'), true, flags: JSON_THROW_ON_ERROR);
+}
+
+// Keep the full trace off the guide and search paths. Parse it once per worker.
+function soakPoints(): array
+{
+    static $points;
+    if (isset($points)) {
+        return $points;
+    }
+    $file = fopen(ROOT.'/data/soak.csv', 'r');
+    $fields = array_flip(fgetcsv($file, escape:''));
+    $series = ['cycle'=>[], 'steady'=>[]];
+    while (($row = fgetcsv($file, escape:'')) !== false) {
+        $key = $row[$fields['worker_limit']] === '0' ? 'steady' : 'cycle';
+        // SVG coordinates are elapsed seconds and KiB below the 12 MiB grid line.
+        $series[$key][] = (float)$row[$fields['seconds']].','.(12288 - (int)$row[$fields['anon_kib']]);
+    }
+    fclose($file);
+    return $points = array_map(fn($pairs) => implode(' ', $pairs), $series);
+}
+
 function asText(string $text, string $mime = 'text/plain'): void
 {
     header("Content-Type: $mime; charset=utf-8");
@@ -117,6 +142,13 @@ function respond(): void
         case '/benchmarks.md':
             asText(benchmarkMarkdown($report), 'text/markdown');
             return;
+        case '/benchmarks/soak.json':
+            asText(file_get_contents(ROOT.'/data/soak.json'), 'application/json');
+            return;
+        case '/benchmarks/soak.csv':
+            header('Content-Disposition: attachment; filename="phrust-zts-soak-2026-12-14.csv"');
+            asText(file_get_contents(ROOT.'/data/soak.csv'), 'text/csv');
+            return;
         case '/search.json':
             asText(json_encode(results($guides, $query), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 'application/json');
             return;
@@ -158,7 +190,7 @@ function respond(): void
                 $title = $guide['title'].' · Phrust';
                 $description = $guide['lead'];
                 $alternate = $path.'.md';
-                $view = in_array($path, ['/compare', '/about'], true) ? 'feature' : 'guide';
+                $view = in_array($path, ['/compare', '/about', '/benchmarks/soak'], true) ? 'feature' : 'guide';
             } else {
                 http_response_code(404);
                 $title = 'Page not found · Phrust';

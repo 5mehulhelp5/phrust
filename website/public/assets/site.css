@@ -525,3 +525,53 @@ dialog .search-results {overflow:auto;max-height:calc(73dvh - 70px)}
 @media(prefers-reduced-motion:reduce) {
   * {transition:none!important}
 }
+
+/* RC1 worker soak */
+.soak-preview {display:grid;grid-template-columns:1fr 1.15fr;align-items:center;gap:6%;padding:64px 0}
+.soak-preview h2 {margin-top:16px;font-size:clamp(32px,3.55vw,48px);letter-spacing:-.052em}
+.soak-preview p {margin:17px 0;max-width:48ch}
+.bench-page .soak-preview {padding-bottom:0}
+.soak-chart {margin:0;min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:22px 26px;box-shadow:var(--shadow);--teal:#12776f;--orange:#d74a13}
+[data-theme=dark] .soak-chart {--teal:#61d6c6;--orange:#ff8753}
+.soak-chart figcaption,.soak-files {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.soak-chart strong {font-weight:620;font-size:18px;letter-spacing:-.025em}
+.soak-chart strong span {font-weight:480;color:var(--muted)}
+.soak-chart output,.soak-plot,.soak-legend b {font:500 13px var(--mono);letter-spacing:-.03em}
+.soak-chart output {color:var(--body)}
+.soak-plot {position:relative;height:152px;margin:26px 12px 42px 44px;color:var(--muted);font-size:12px}
+.soak-plot svg {position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:2.25;stroke-linejoin:round}
+.soak-plot .cycle {stroke:var(--orange)}
+.soak-plot .steady {stroke:var(--teal);stroke-dasharray:6 3}
+.soak-y {position:absolute;width:100%;height:1px;background:var(--line);text-indent:-44px;line-height:1px}
+.soak-x {position:absolute;top:calc(100% + 9px);transform:translateX(-50%)}
+.soak-marker {position:absolute;top:0;bottom:0;left:100%;border-left:1px solid var(--muted);opacity:.55}
+.soak-legend {display:flex;flex-wrap:wrap;gap:6px 24px;font-size:14px;color:var(--body)}
+.soak-legend span:before {content:"";display:inline-block;width:21px;border-top:3px solid var(--orange);vertical-align:middle;margin-right:8px}
+.soak-legend .steady:before {border-top:3px dashed var(--teal)}
+.soak-legend b {margin-left:4px;color:var(--ink);white-space:nowrap}
+.soak-chart input {display:block;width:100%;margin:12px 0 0;cursor:pointer;accent-color:var(--link)}
+.soak-chart small {display:block;font-size:13px;margin-top:10px;color:var(--muted)}
+.soak-page .soak-chart {margin-top:32px}
+.soak-page .soak-plot {height:clamp(170px,20vw,255px)}
+.soak-files {margin-top:18px}
+.soak-page .comparison-table td {font-family:var(--mono);text-align:right;font-size:14px}
+.soak-page .comparison-table th:not(:first-child) {text-align:right}
+.soak-page .comparison-table th:first-child {width:48%}
+.soak-page .comparison-table :is(td,th) {padding:10px 14px}
+.soak-page .comparison-table thead th:last-child {color:inherit}
+@media(max-width:980px) {
+  .soak-preview {grid-template-columns:minmax(0,1fr);gap:26px;max-width:720px;margin:auto;padding:42px 0}
+  .soak-preview p {max-width:65ch}
+}
+@media(max-width:620px) {
+  .soak-chart {padding:16px}
+  .soak-chart strong {font-size:16px}
+  .soak-chart figcaption {gap:4px}
+  .soak-chart output {font-size:12px}
+  .soak-x:nth-of-type(odd) {display:none}
+  .soak-page .comparison-table tbody th:first-child {width:100%}
+  .soak-page .comparison-table td {display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .soak-page .column-label {font-family:var(--display)}
+  .soak-page .eyebrow {font-size:10px}
+  .soak-page .guide-tools {gap:10px;flex-wrap:wrap}
+}

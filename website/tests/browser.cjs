@@ -61,6 +61,15 @@ const { chromium } = require('playwright'),
             assert((await text('.chart')).includes(median('laravel', metric, digits)));
             assert((await text('#direction')).includes(caption));
         }
+        await click('.lab-spec a[href="/benchmarks/soak"]');
+        const slider = page.locator('#soak-time');
+        await slider.press('Home');
+        assert.equal(await text('.soak-chart output'), '00:00:30');
+        assert.equal(await text('.soak-legend .cycle b'), '10.61 MiB');
+        await slider.press('End');
+        assert.equal(await text('.soak-chart output'), '08:00:00');
+        assert.equal(await text('.soak-legend .steady b'), '11.16 MiB');
+        assert.equal(await page.locator('#results tbody tr').count(), 14);
         await click('.theme-toggle');
         await page.keyboard.press('Control+k');
         await page.locator('dialog input').fill('phrust_cache_increment');
@@ -111,7 +120,7 @@ const { chromium } = require('playwright'),
             await img.decode();
             return img.naturalWidth > 0;
         }));
-        for (const path of ['/about', '/', '/compare', '/docs/configuration', '/benchmarks?metric=cycles_per_request']) {
+        for (const path of ['/about', '/', '/compare', '/docs/configuration', '/benchmarks?metric=cycles_per_request', '/benchmarks/soak']) {
             await page.goto(base + path);
             await page.evaluate(() => document.fonts.ready);
             for (const width of [320, 390, 741, 901, 980, 1111, 1400]) {
@@ -137,6 +146,10 @@ const { chromium } = require('playwright'),
         assert((await nojs.locator('.chart').innerText()).includes(median('symfony', 'p99_ms', 3)));
         await nojs.click('[data-metric="cycles_per_request"]');
         assert((await nojs.locator('.chart').innerText()).includes(median('symfony', 'cycles_per_request')));
+        await nojs.click('.soak-preview a');
+        assert.equal(await nojs.locator('.soak-plot polyline').count(), 2);
+        assert(await nojs.locator('#soak-time').isHidden());
+        assert.match(await nojs.locator('#results').innerText(), /42,064,938/);
         await nojs.click('#navigation a[href="/docs"]');
         await nojs.click('.guide-index a[href="/docs/workers"]');
         assert.match(await nojs.locator('h1').innerText(), /Worker mode/);

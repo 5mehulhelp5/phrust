@@ -1,6 +1,13 @@
-<article class="wrap feature-page <?= $path === '/about' ? 'about-page' : 'compare-page' ?>">
+<?php
+[$pageClass, $category] = match ($path) {
+    '/about' => ['about-page', 'About me'],
+    '/benchmarks/soak' => ['soak-page', 'RC1 stability · 14 Dec 2026'],
+    default => ['compare-page', 'Runtime comparison'],
+};
+?>
+<article class="wrap feature-page <?= $pageClass ?>">
   <div class="guide-tools">
-    <div class="eyebrow"><?= $path === '/about' ? 'About me' : 'Runtime comparison' ?></div>
+    <div class="eyebrow"><?= $category ?></div>
     <a class="md-link" href="<?= h($alternate) ?>"><?= icon('code',16) ?> Markdown</a>
   </div>
   <?php if ($path === '/about'): ?>
@@ -19,6 +26,18 @@
         <img src="/assets/crab.svg" width="68" height="48" alt="">
       </div>
     </header>
+  <?php elseif ($path === '/benchmarks/soak'): ?>
+    <h1><?= h($guide['title']) ?></h1>
+    <p class="lead"><?= h($guide['lead']) ?></p>
+    <?php require ROOT.'/views/soak-chart.php' ?>
+    <div class="soak-files">
+      <?= plainLink('#results', 'Compare both runs', 'down') ?>
+      <div class="downloads">
+        <a class="button" href="/benchmarks/soak.csv" download><?= icon('download',16) ?> CSV</a>
+        <a class="button" href="/benchmarks/soak.json"><?= icon('code',16) ?> JSON</a>
+        <a class="button" href="<?= h($guide['archive']) ?>" download><?= icon('download',16) ?> Full ZIP</a>
+      </div>
+    </div>
   <?php else: ?>
     <h1><?= h($guide['title']) ?></h1>
     <p class="lead"><?= h($guide['lead']) ?></p>

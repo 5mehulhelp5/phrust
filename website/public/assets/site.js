@@ -186,3 +186,34 @@ window.addEventListener('keydown', (event) => {
     const index = links.indexOf(document.activeElement);
     links[(index + (event.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length].focus();
 });
+
+// The server renders every point. The slider only reads the existing SVG.
+const soak = one('.soak-chart');
+if (soak) {
+    const slider = one('#soak-time');
+    const plot = one('.soak-plot');
+    const series = Array.from(soak.querySelectorAll('polyline'), (line) => ({
+        points: Array.from(line.points),
+        value: soak.querySelector('.soak-legend .' + line.getAttribute('class') + ' b'),
+    }));
+    function inspect() {
+        const seconds = slider.valueAsNumber;
+        const time = new Date(seconds * 1000).toISOString().slice(11, 19);
+        one('.soak-marker').style.left = (100 * seconds / slider.max) + '%';
+        soak.querySelector('output').value = time;
+        slider.setAttribute('aria-valuetext', time + ' elapsed');
+        for (const { points, value } of series) {
+            const point = points.reduce((a, b) => Math.abs(a.x - seconds) <= Math.abs(b.x - seconds) ? a : b);
+            value.textContent = (12 - point.y / 1024).toFixed(2) + ' MiB';
+        }
+    }
+    slider.hidden = soak.querySelector('small span').hidden = false;
+    slider.addEventListener('input', inspect);
+    plot.addEventListener('pointermove', (event) => {
+        if (event.pointerType !== 'mouse') return;
+        const rect = plot.getBoundingClientRect();
+        slider.value = slider.max * (event.clientX - rect.left) / rect.width;
+        inspect();
+    });
+    inspect();
+}

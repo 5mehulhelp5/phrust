@@ -308,12 +308,13 @@ SH],
             ],
             'soak' => [
                 'Measure memory under load',
-                'The mixed workload starts its own server. Eight clients maintain independent sessions while cache entries expire and workers recycle. Start with 180 seconds. Change the final argument to `86400` for a full day.',
+                'The mixed workload starts its own server. Eight clients maintain independent sessions while the cache evicts expiring entries. Start with 180 seconds. Workers recycle every 5,000 requests by default.',
                 ['Shell',<<<'SH'
 docker run --rm --init -u "$(id -u):$(id -g)" -v "$PWD:/work" \
   phrust-dev-zts python3 tests/store_soak.py target/zts/release/phrust 180
 SH],
-                'Inspect the JSON lines for process memory, file descriptors, requests and evictions. The harness checks counts and capacity. A passing short run still leaves application-specific state and long-term behavior to test.',
+                'For the eight-hour test, replace `180` with `28800`. Run the same command in another terminal with `--requests-per-child 0` appended to keep all four workers alive. Save each run’s standard output to a separate file.',
+                'Inspect the JSON lines for process memory, file descriptors, requests and evictions. Check for `"passed": true` in the last line after shutdown. Repeat with your application and extensions before deploying.',
             ],
             'benchmark' => [
                 'Measure your own endpoint',
@@ -346,8 +347,9 @@ PYTHON],
                 'For comparisons, keep the same PHP version, runtime settings and worker count. Rotate the server order after each round. The sample above measures one local endpoint. The published worker comparison also checked response content and worker identities.',
             ],
         ],
-        'links' => ['/benchmarks'=>'Benchmark results',REPO.'/blob/HEAD/docs/testing-real-applications.md'=>'Application test guide',REPO.'/tree/HEAD/tests'=>'Test sources'],
+        'links' => ['/benchmarks/soak'=>'Eight-hour soak results','/benchmarks'=>'Benchmark results',REPO.'/blob/HEAD/docs/testing-real-applications.md'=>'Application test guide',REPO.'/tree/HEAD/tests'=>'Test sources'],
     ],
+    '/benchmarks/soak' => require ROOT.'/data/soak.php',
     '/compare' => require ROOT.'/data/compare.php',
     '/about' => require ROOT.'/data/about.php',
     '/agents' => [
@@ -382,6 +384,6 @@ TEXT],
                 'For each run, `pss_mib` is the server’s proportional memory in MiB immediately after the run. The server used `cpu_us` microseconds of CPU time per response. Divide total hardware `cycles` by successful `requests` to check `cycles_per_request`. Compute the median of those ratios across rounds. Keep the two frameworks separate.',
             ],
         ],
-        'links' => ['/llms.txt'=>'Guide index','/llms-full.txt'=>'Full text','/benchmarks.json'=>'Benchmark JSON','/benchmarks.csv'=>'Benchmark CSV'],
+        'links' => ['/llms.txt'=>'Guide index','/llms-full.txt'=>'Full text','/benchmarks.json'=>'Benchmark JSON','/benchmarks.csv'=>'Benchmark CSV','/benchmarks/soak.md'=>'Eight-hour soak report','/benchmarks/soak.csv'=>'Soak samples'],
     ],
 ];

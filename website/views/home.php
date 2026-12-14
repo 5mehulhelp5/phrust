@@ -25,6 +25,7 @@
     <div class="home-links">
       <?= plainLink('/benchmarks?framework='.$framework, 'Explore benchmarks') ?>
       <?= plainLink('#resources', 'Memory & CPU', 'down') ?>
+      <?= plainLink('/benchmarks/soak', '8-hour soak') ?>
     </div>
   </div>
   <div class="quickstart">
@@ -57,6 +58,7 @@
   </div>
 </section>
 <?php require ROOT.'/views/usage.php' ?>
+<div class="wrap"><?php require ROOT.'/views/soak-preview.php' ?></div>
 <section class="modes">
   <div class="wrap">
     <div class="eyebrow">Execution modes</div>

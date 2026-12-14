@@ -14,7 +14,7 @@ const CLI_START = "phrust init .\nphrust serve --config phrust.toml";
 const GUIDE_GROUPS = [
     'Get started' => ['/docs','/docs/modes','/docs/frameworks'],
     'Run an app' => ['/docs/workers','/docs/configuration','/docs/storage','/docs/deployment'],
-    'Verify' => ['/testing','/benchmarks','/agents'],
+    'Verify' => ['/testing','/benchmarks','/benchmarks/soak','/agents'],
     'Project' => ['/compare','/about'],
 ];
 
@@ -82,7 +82,8 @@ function benchmarkMarkdown(array $report): string
     $text .= "\nThe Laravel throughput ranges overlapped. Both servers used PHP threads in one process. A native crash can stop the whole server. Phrust also offers separate worker processes for independent recovery.\n";
     return $text."\n[All rounds](".ORIGIN."/benchmarks.json) · [CSV](".ORIGIN."/benchmarks.csv)"
         ." · [Results and isolation](".$report['source'].") · [Method](".REPO."/blob/HEAD/docs/benchmark-method.md)"
-        ." · [History](".REPO."/blob/HEAD/docs/benchmark-history.md)\n";
+        ." · [History](".REPO."/blob/HEAD/docs/benchmark-history.md)\n"
+        ."\n[Separate eight-hour Phrust worker and cache soak test](".ORIGIN."/benchmarks/soak.md)\n";
 }
 
 function agentIndex(array $guides, bool $full): string
@@ -93,6 +94,7 @@ function agentIndex(array $guides, bool $full): string
         $text .= "- [{$guide['title']}](".ORIGIN.$url.".md) - {$guide['lead']}\n";
     }
     $text .= "\n## Measurements\n\n- [Method and medians](".ORIGIN."/benchmarks.md)\n- [Worker runs as JSON](".ORIGIN."/benchmarks.json)\n- [Worker runs as CSV](".ORIGIN."/benchmarks.csv)\n";
+    $text .= "- [Eight-hour soak summary](".ORIGIN."/benchmarks/soak.json)\n- [Soak samples](".ORIGIN."/benchmarks/soak.csv)\n";
     $text .= "\n## Reference\n\n- [Complete website guides](".ORIGIN."/llms-full.txt)\n";
     $text .= "- [Source](".REPO.")\n- [Detailed project documentation](".REPO."/tree/HEAD/docs)\n";
     if ($full) {

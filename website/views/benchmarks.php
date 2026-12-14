@@ -32,6 +32,7 @@
       </dl>
       <?= plainLink('#method','Read the methodology','down') ?>
       <?= plainLink('/compare','Compare worker isolation') ?>
+      <?= plainLink('/benchmarks/soak','Eight-hour worker soak test') ?>
     </section>
   </div>
   <section class="rounds" id="rounds">
@@ -81,4 +82,5 @@
     <p>Both servers in this test run PHP threads in one process. A native crash can stop the whole server. Phrust also offers separate worker processes for independent recovery. The earlier process-worker tests used a different request path.</p>
     <?= plainLink(REPO.'/blob/HEAD/docs/benchmark-history.md','Browse earlier experiments and corrections','up') ?>
   </section>
+  <?php require ROOT.'/views/soak-preview.php' ?>
 </div>

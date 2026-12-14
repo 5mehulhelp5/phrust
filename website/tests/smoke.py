@@ -4,6 +4,7 @@ import csv
 from html.parser import HTMLParser
 import io
 import json
+from pathlib import Path
 import re
 from statistics import median
 import sys
@@ -177,6 +178,52 @@ def check_data():
     print('All 20 rounds, exported values and computed medians passed')
 
 
+def check_soak():
+    path = '/benchmarks/soak'
+    page = Page(path)
+    md = get(path + '.md', 'text/markdown').decode()
+    report = json.loads(get(path + '.json', 'application/json'))
+    samples = get(path + '.csv', 'text/csv').decode()
+    rows = list(csv.DictReader(io.StringIO(samples)))
+    archive_path = '/assets/phrust-soak-2026-12-14.zip'
+    prefix = 'phrust-soak-2026-12-14/'
+    source = Path(__file__).resolve().parents[2] / 'bench/results/2026-12-14-zts-soak.json'
+    if source.is_file():
+        assert report == json.loads(source.read_text())
+    for location in ('/', '/benchmarks', '/testing'):
+        assert path in Page(location).links
+    for link in (path + '.csv', path + '.json', archive_path):
+        assert link in page.links and ORIGIN + link in md
+    traces = dict(re.findall(r'<polyline class="(\w+)" points="([^"]+)"', page.body))
+    with zipfile.ZipFile(io.BytesIO(get(archive_path, 'application/zip'))) as archive:
+        assert archive.testzip() is None
+        assert json.loads(archive.read(prefix + 'summary.json')) == report
+        assert archive.read(prefix + 'samples.csv').decode().splitlines() == samples.splitlines()
+        for mode, limit in [('cycle', 5000), ('steady', 0)]:
+            log = [json.loads(line) for line in archive.read(prefix + 'raw/' + mode + '.jsonl').splitlines()]
+            final = log.pop()
+            run = report[mode]
+            assert final == run['final'] and final['passed'] and final['seconds'] == 28800
+            assert final['requests_per_child'] == limit and (limit or final['boots'] == 4)
+            assert sum(final['clients']) == final['requests'] == run['requests']
+            assert not any(run['errors'].values())
+            assert run['high_anon_kib'] == max(r['anon_kib'] for r in log)
+            warm = next(r for r in log if r['seconds'] >= 60)
+            assert run['growth_kib'] == log[-1]['anon_kib'] - warm['anon_kib']
+            for value in (final['requests'], final['evictions'], run['growth_kib']):
+                assert f'{value:,}' in md and f'{value:,}' in page.body
+            points = [tuple(map(float, pair.split(','))) for pair in traces[mode].split()]
+            measured = [r for r in rows if int(r['worker_limit']) == limit]
+            assert len(log) == len(measured) == len(points) == run['samples']
+            for sample, row, point in zip(log, measured, points):
+                assert all(float(row[key]) == value for key, value in sample.items())
+                assert point == (sample['seconds'], 12288 - sample['anon_kib'])
+    total = sum(run['requests'] for run in report.values())
+    for location in ('/', '/benchmarks', path):
+        assert f'{total:,}' in Page(location).body
+    print(f'{total:,} soak requests and {len(rows):,} graph samples match raw logs and exports')
+
+
 def check_reuse():
     def request(i):
         if i % 4 == 0:
@@ -198,4 +245,5 @@ if __name__ == '__main__':
         raise SystemExit('Run without -O so assertions are active')
     check_pages()
     check_data()
+    check_soak()
     check_reuse()

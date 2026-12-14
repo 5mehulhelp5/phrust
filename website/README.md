@@ -97,6 +97,15 @@ extension versions in a clean Linux environment with no PHP installed.
   Each run includes total hardware cycles, cycles per successful request,
   CPU time per request and server PSS. Compute medians across the five
   samples to three decimal places. The smoke test checks exports and medians.
+- `data/soak.php` describes the [eight-hour RC1 soak](../docs/benchmark-history.md#2026-12-14-zts-worker-and-memory-cache-soak).
+  The website ships independently of the rest of the checkout. Its
+  `data/soak.json` mirrors the [archived summary](../bench/results/2026-12-14-zts-soak.json).
+  The graph reads elapsed seconds and anonymous PSS from `data/soak.csv`
+  once per PHP worker. The original measurements, script, checksums and
+  offline report are in `public/assets/phrust-soak-2026-12-14.zip`.
+  Extract the ZIP and run `python3 analyse.py --final` in the extracted
+  folder to regenerate the summary and samples. The smoke test compares
+  the graph and both exports with the archived logs.
 - `views/` contains page templates. The small browser script adds panel
   switching, a search dialog, copy buttons and a persistent theme. All pages,
   filters and search results are accessible through regular links and forms.
@@ -113,6 +122,8 @@ extension versions in a clean Linux environment with no PHP installed.
 | `/llms-full.txt` | Complete website guides and benchmark summary |
 | `/docs.md`, `/docs/workers.md`, `/testing.md`, `/agents.md` | Individual guides |
 | `/benchmarks.md` | Method and medians |
+| `/benchmarks/soak.md` | Eight-hour worker and cache test, limits and reproduction steps |
+| `/benchmarks/soak.json`, `/benchmarks/soak.csv` | Per-run summaries and 1,917 samples from both servers |
 | `/compare.md` | Process models, PHP sessions, example worker and throughput |
 | `/about.md` | Author, project history and links |
 | `/benchmarks.json`, `/benchmarks.csv` | All measured worker runs |
