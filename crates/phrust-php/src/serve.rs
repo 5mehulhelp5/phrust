@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use phrust_sys::{RequestEnd, RequestInfo, ResponseParts};
+use phrust_sys::{
+    NativeInput, RequestEnd, RequestFormat, RequestInfo, ResponseParts, WorkerRequest,
+};
 
 use crate::interpreter::PhpError;
 
@@ -131,6 +133,37 @@ impl HttpRequest {
             .push(("PHRUST_WORKER".to_owned(), "1".to_owned()));
         Ok(info)
     }
+
+    /// Build the representation selected by the worker's PHP entry point.
+    pub fn into_worker_request(
+        self,
+        script: &Path,
+        format: RequestFormat,
+    ) -> Result<WorkerRequest, PhpError> {
+        if format == RequestFormat::Cgi {
+            return self.into_request_info(script).map(WorkerRequest::from);
+        }
+        // Keep the SAPI inputs required by PHP and .user.ini. Pass through
+        // the HTTP fields without materialising a parallel CGI environment.
+        let (script_path, _, document_root) = script_context(script, self.script_name)?;
+        Ok(WorkerRequest {
+            info: RequestInfo {
+                method: self.method,
+                uri: self.uri,
+                query: self.query,
+                content_type: header(&self.headers, "content-type").map(str::to_owned),
+                cookies: header(&self.headers, "cookie").map(str::to_owned),
+                server_vars: Vec::new(),
+                body: self.body,
+            },
+            native: Some(NativeInput {
+                headers: self.headers,
+                remote_addr: self.remote_addr,
+                document_root,
+                script_filename: script_path.to_owned(),
+            }),
+        })
+    }
 }
 
 /// The `$_SERVER` entries the non-worker path produces, for tests.
@@ -145,17 +178,17 @@ fn serve_vars_for_test(
     build(request.clone(), script).map(|(info, _)| info.server_vars)
 }
 
-fn build(request: HttpRequest, script: &Path) -> Result<(RequestInfo, &str), PhpError> {
+fn script_context(script: &Path, name: String) -> Result<(&str, String, String), PhpError> {
     let script_path = script
         .to_str()
         .ok_or_else(|| PhpError::Path(script.display().to_string()))?;
-    let script_name = if request.script_name.is_empty() {
+    let script_name = if name.is_empty() {
         script
             .file_name()
             .map(|name| format!("/{}", name.to_string_lossy()))
             .unwrap_or_else(|| "/index.php".to_owned())
     } else {
-        request.script_name
+        name
     };
     // The document root is the script's path with its SCRIPT_NAME suffix
     // removed — not the script's own directory, which is what this used to
@@ -175,6 +208,11 @@ fn build(request: HttpRequest, script: &Path) -> Result<(RequestInfo, &str), Php
                 .unwrap_or_default()
         });
 
+    Ok((script_path, script_name, document_root))
+}
+
+fn build(request: HttpRequest, script: &Path) -> Result<(RequestInfo, &str), PhpError> {
+    let (script_path, script_name, document_root) = script_context(script, request.script_name)?;
     let request_uri = if request.query.is_empty() {
         request.uri.clone()
     } else {

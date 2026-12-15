@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "watch.h"
+#include "native.h"
 
 /* ------------------------------------------------------------------------ */
 /* The worker contract                                                       */
@@ -36,14 +37,14 @@
 /* returns true — or false when this child should retire.                     */
 /* ------------------------------------------------------------------------ */
 
-extern int phrust_rs_worker_next_request(void);
+extern int phrust_rs_worker_next_request(bool native);
 extern int phrust_rs_worker_finish(int failed);
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_phrust_handle_request, 0, 1, _IS_BOOL, 0)
     ZEND_ARG_TYPE_INFO(0, handler, IS_CALLABLE, 0)
 ZEND_END_ARG_INFO()
 
-PHP_FUNCTION(phrust_handle_request)
+static void phrust_worker_call(INTERNAL_FUNCTION_PARAMETERS, bool native)
 {
     zend_fcall_info fci;
     zend_fcall_info_cache fcc;
@@ -64,7 +65,7 @@ PHP_FUNCTION(phrust_handle_request)
         }
         zend_unset_timeout();
     }
-    int next = phrust_rs_worker_next_request();
+    int next = phrust_rs_worker_next_request(native);
     if (next == -2) {
         /* Failed SAPI activation. Rust has returned and this VM must exit. */
         zend_bailout();
@@ -80,9 +81,10 @@ PHP_FUNCTION(phrust_handle_request)
          * say — needs to fail loudly instead. */
         zend_throw_error(
             NULL,
-            "phrust_handle_request() requires worker mode; this process is not "
+            "%s() requires worker mode; this process is not "
             "running a worker script. Start phrust with --mode worker --worker "
-            "<script>, or check $_SERVER['PHRUST_WORKER']."
+            "<script>, or check $_SERVER['PHRUST_WORKER'].",
+            native ? "phrust_handle_native_request" : "phrust_handle_request"
         );
         RETURN_THROWS();
     }
@@ -101,7 +103,19 @@ PHP_FUNCTION(phrust_handle_request)
      * buffered response and retire this interpreter after Rust has returned. */
     volatile int failed = 0;
     zend_try {
-        if (zend_call_function(&fci, &fcc) == SUCCESS) {
+        zval request;
+        if (native) {
+            object_init_ex(&request, phrust_request_ce);
+            phrust_active_request = Z_OBJ(request);
+            fci.param_count = 1;
+            fci.params = &request;
+        }
+        zend_result result = zend_call_function(&fci, &fcc);
+        if (native) {
+            phrust_active_request = NULL;
+            zval_ptr_dtor(&request);
+        }
+        if (result == SUCCESS) {
             zval_ptr_dtor(&retval);
         } else {
             failed = 1;
@@ -128,6 +142,7 @@ PHP_FUNCTION(phrust_handle_request)
             zend_exception_error(EG(exception), E_ERROR);
         }
     } zend_catch {
+        phrust_active_request = NULL;
         failed = 1;
     } zend_end_try();
 
@@ -144,10 +159,40 @@ PHP_FUNCTION(phrust_handle_request)
     RETURN_TRUE;
 }
 
+/* Re-entry could replace the live input buffers under a PHP callback.
+ * A bailout retires the interpreter. Startup resets this thread's guard. */
+static void phrust_dispatch(INTERNAL_FUNCTION_PARAMETERS, bool native)
+{
+    if (phrust_dispatching) {
+        zend_throw_error(NULL, "Cannot nest Phrust request handlers");
+        RETURN_THROWS();
+    }
+    phrust_dispatching = true;
+    phrust_worker_call(INTERNAL_FUNCTION_PARAM_PASSTHRU, native);
+    phrust_dispatching = false;
+}
+
+PHP_FUNCTION(phrust_handle_request)
+{
+    phrust_dispatch(INTERNAL_FUNCTION_PARAM_PASSTHRU, false);
+}
+
+PHP_FUNCTION(phrust_handle_native_request)
+{
+    phrust_dispatch(INTERNAL_FUNCTION_PARAM_PASSTHRU, true);
+}
+
 #include "store.h"
+
+static PHP_MINIT_FUNCTION(phrust)
+{
+    phrust_register_request();
+    return php_session_register_module(&phrust_session_module);
+}
 
 static const zend_function_entry phrust_functions[] = {
     PHP_FE(phrust_handle_request, arginfo_phrust_handle_request)
+    PHP_FE(phrust_handle_native_request, arginfo_phrust_handle_request)
     PHP_FE(phrust_cache_get, arginfo_store_get)
     PHP_FE(phrust_cache_set, arginfo_store_set)
     PHP_FE(phrust_cache_delete, arginfo_store_delete)
@@ -193,15 +238,13 @@ static int phrust_server_context = 0;
 static _Thread_local char *ri_cookies;
 static _Thread_local const char *ri_root;
 static _Thread_local const char *ri_script;
-static _Thread_local const char *ri_strings;
-static _Thread_local const phrust_server_var *ri_vars;
-static _Thread_local size_t ri_count;
 static int phrust_pre_request_init(void);
 
 void phrust_set_request_info(char *method, char *request_uri, char *query_string,
                              char *content_type, size_t content_length, char *cookies,
                              const char *root, const char *script, const char *strings,
-                             const phrust_server_var *vars, size_t count)
+                             const phrust_server_var *vars, size_t count,
+                             const char *remote_addr, const unsigned char *body)
 {
     SG(request_info).request_method = method;
     SG(request_info).request_uri = request_uri;
@@ -213,6 +256,9 @@ void phrust_set_request_info(char *method, char *request_uri, char *query_string
     ri_strings = strings;
     ri_vars = vars;
     ri_count = count;
+    ri_remote_addr = remote_addr;
+    ri_body = body;
+    ri_body_len = content_length;
     SG(request_info).content_length = (zend_long) content_length;
     SG(request_info).path_translated = request_uri;
     SG(request_info).proto_num = 1001;
@@ -266,6 +312,12 @@ static size_t sapi_phrust_read_post(char *buffer, size_t count_bytes)
 
 static void sapi_phrust_register_variables(zval *track_vars_array)
 {
+    if (ri_remote_addr) {
+        /* Native input carries raw HTTP fields, not CGI keys. Keep PHP's
+         * per-request superglobal lifecycle but skip the environment import. */
+        add_assoc_string(track_vars_array, "PHRUST_WORKER", "1");
+        return;
+    }
     php_import_environment_variables(track_vars_array);
     /* The complete batch is installed before activation. A PHP bailout
      * during allocation never crosses a Rust callback or a live borrow. */
@@ -447,6 +499,8 @@ const char *phrust_php_version(void)
 
 int phrust_request_startup(void)
 {
+    phrust_dispatching = false;
+    phrust_active_request = NULL;
     if (php_request_startup() == FAILURE) {
         return -1;
     }

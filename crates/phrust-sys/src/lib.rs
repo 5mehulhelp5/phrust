@@ -9,6 +9,8 @@
 mod request;
 mod store;
 
+pub use request::{NativeInput, RequestFormat, WorkerRequest};
+
 use request::{RequestBuffers, ServerVar};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int};
@@ -75,6 +77,8 @@ unsafe extern "C" {
         strings: *const c_char,
         vars: *const ServerVar,
         count: usize,
+        remote_addr: *const c_char,
+        body: *const u8,
     );
 }
 
@@ -275,8 +279,19 @@ impl WorkerThread {
         next: impl FnMut() -> Option<RequestInfo> + 'static,
         finish: impl FnMut(ResponseParts) + 'static,
     ) -> Result<(), SysError> {
+        let mut next = next;
+        self.run_http(script, move |_| next().map(WorkerRequest::from), finish)
+    }
+
+    /// Like `run`, allowing the worker to select a request representation at pickup.
+    pub fn run_http(
+        &mut self,
+        script: &str,
+        next: impl FnMut(RequestFormat) -> Option<WorkerRequest> + 'static,
+        finish: impl FnMut(ResponseParts) + 'static,
+    ) -> Result<(), SysError> {
         require(Phase::Idle)?;
-        let result = run_worker(script, next, finish);
+        let result = run_http_worker(script, next, finish);
         let clean = PHASE.get() != Phase::Active || end_request();
         // SAFETY: the PHP request has ended on its owning thread.
         unsafe { phrust_thread_reset() };
@@ -498,6 +513,14 @@ pub fn begin_request(info: &RequestInfo) -> Result<(), SysError> {
 }
 
 fn begin_with_body(info: &RequestInfo, body: Vec<u8>) -> Result<(), SysError> {
+    begin_with_input(info, body, None)
+}
+
+fn begin_with_input(
+    info: &RequestInfo,
+    body: Vec<u8>,
+    native: Option<&NativeInput>,
+) -> Result<(), SysError> {
     require(Phase::Active)?;
     // Discard the previous request's SAPI state before installing the new one.
     // SAFETY: valid inside an open request.
@@ -505,7 +528,7 @@ fn begin_with_body(info: &RequestInfo, body: Vec<u8>) -> Result<(), SysError> {
         return Err(SysError::Fatal);
     }
 
-    install_request(info, body);
+    install_input(info, body, native);
     let _ = take_output();
 
     // SAFETY: request info must be in place before `sapi_activate` sets up POST
@@ -586,10 +609,15 @@ impl ResponseParts {
 
 /// Points PHP at this request without starting or cycling anything.
 fn install_request(info: &RequestInfo, body: Vec<u8>) {
+    install_input(info, body, None);
+}
+
+fn install_input(info: &RequestInfo, body: Vec<u8>, native: Option<&NativeInput>) {
     REQUEST.with(|state| {
         let mut state = state.borrow_mut();
-        state.buffers.install(info, body.len());
         state.body = body;
+        let RequestState { buffers, body, .. } = &mut *state;
+        buffers.install(info, body, native);
         state.body_read = 0;
         state.overflow = false;
         state.header_bytes = 0;
@@ -640,7 +668,7 @@ thread_local! {
 struct WorkerBridge {
     failed: bool,
     /// Blocks until the next request arrives, or `None` when the child retires.
-    next: Box<dyn FnMut() -> Option<RequestInfo>>,
+    next: Box<dyn FnMut(RequestFormat) -> Option<WorkerRequest>>,
     /// Sends the response the handler produced.
     finish: Box<dyn FnMut(ResponseParts)>,
 }
@@ -650,7 +678,12 @@ struct WorkerBridge {
 /// # Safety
 /// Called only by the C shim, from inside a worker script.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
+pub unsafe extern "C" fn phrust_rs_worker_next_request(native: bool) -> c_int {
+    let format = if native {
+        RequestFormat::Native
+    } else {
+        RequestFormat::Cgi
+    };
     // "No bridge installed" means the script called
     // phrust_handle_request() outside worker mode, which is a configuration
     // error and must be said out loud; "bridge, but no more work" means the
@@ -666,14 +699,16 @@ pub unsafe extern "C" fn phrust_rs_worker_next_request() -> c_int {
         worker
             .borrow_mut()
             .as_mut()
-            .and_then(|bridge| (bridge.next)())
+            .and_then(|bridge| (bridge.next)(format))
     });
 
     match info {
-        Some(info) => {
-            // Cycle the SAPI, not the request: the application stays booted,
-            // which is the whole point of a worker.
-            if info.begin().is_err() {
+        Some(mut input) => {
+            // Reject native calls on embedders that only supply CGI data.
+            let body = std::mem::take(&mut input.info.body);
+            if input.native.is_some() != native
+                || begin_with_input(&input.info, body, input.native.as_ref()).is_err()
+            {
                 WORKER.with(|worker| {
                     if let Some(bridge) = worker.borrow_mut().as_mut() {
                         bridge.failed = true;
@@ -726,6 +761,16 @@ pub unsafe extern "C" fn phrust_rs_worker_finish(failed: c_int) -> c_int {
 pub fn run_worker(
     script: &str,
     next: impl FnMut() -> Option<RequestInfo> + 'static,
+    finish: impl FnMut(ResponseParts) + 'static,
+) -> Result<(), SysError> {
+    let mut next = next;
+    run_http_worker(script, move |_| next().map(WorkerRequest::from), finish)
+}
+
+/// Run a worker whose PHP entry point selects CGI or native input for each call.
+pub fn run_http_worker(
+    script: &str,
+    next: impl FnMut(RequestFormat) -> Option<WorkerRequest> + 'static,
     finish: impl FnMut(ResponseParts) + 'static,
 ) -> Result<(), SysError> {
     require(Phase::Idle)?;

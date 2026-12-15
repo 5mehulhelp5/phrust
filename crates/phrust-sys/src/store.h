@@ -126,11 +126,6 @@ static PS_UPDATE_TIMESTAMP_FUNC(phrust)
 
 static const ps_module phrust_session_module = { PS_MOD_UPDATE_TIMESTAMP(phrust) };
 
-static PHP_MINIT_FUNCTION(phrust)
-{
-    return php_session_register_module(&phrust_session_module);
-}
-
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_store_get, 0, 1, IS_STRING, 1)
     ZEND_ARG_TYPE_INFO(0, key, IS_STRING, 0)
 ZEND_END_ARG_INFO()

@@ -43,6 +43,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/shim.c");
     println!("cargo:rerun-if-changed=src/shim.h");
     println!("cargo:rerun-if-changed=src/store.h");
+    println!("cargo:rerun-if-changed=src/native.h");
     println!("cargo:rerun-if-changed=src/ini_check.h");
     println!("cargo:rerun-if-changed=src/watch.h");
 }

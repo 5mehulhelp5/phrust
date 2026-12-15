@@ -107,9 +107,9 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
         crate::preboot::snapshot_before_boot();
     }
 
-    let result = phrust_php::run_worker(
+    let result = phrust_php::run_http_worker(
         &script,
-        move || {
+        move |format| {
             loop {
                 drop(deadline.take());
                 if fork_here.take() {
@@ -228,7 +228,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                                 script_name: String::new(),
                                 path_info: String::new(),
                             };
-                            return info.into_request_info(&handler).ok();
+                            return info.into_worker_request(&handler, format).ok();
                         }
                         // Already answered without PHP — a static file or a
                         // refusal. If the client is done, drop it.
@@ -251,7 +251,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
                     script_name,
                     path_info,
                 };
-                return info.into_request_info(&script_path).ok();
+                return info.into_worker_request(&script_path, format).ok();
             }
         },
         move |parts| {
@@ -338,9 +338,9 @@ fn serve_worker(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
         crate::preboot::snapshot_before_boot();
     }
 
-    let result = phrust_php::run_worker(
+    let result = phrust_php::run_http_worker(
         &script,
-        move || {
+        move |format| {
             loop {
                 drop(deadline.take());
                 if fork_here.take() {
@@ -376,7 +376,9 @@ fn serve_worker(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
                     Some(request) => {
                         deadline = Some(Watchdog::arm(timeout));
                         counter.set(counter.get() + 1);
-                        return http_request(request).into_request_info(&handler).ok();
+                        return http_request(request)
+                            .into_worker_request(&handler, format)
+                            .ok();
                     }
                     // This client is finished; wait for the next one. The
                     // application stays booted throughout.

@@ -48,11 +48,14 @@ typedef struct {
     size_t value_len;
 } phrust_server_var;
 
-/* Borrow the Rust thread's buffers until SAPI deactivation or shutdown. */
+/* Borrow Rust's buffers until SAPI deactivation or shutdown. A non-NULL
+ * remote_addr selects native HTTP header pairs instead of CGI variables.
+ * The body is binary and valid for exactly content_length bytes. */
 void phrust_set_request_info(char *method, char *request_uri, char *query_string,
                              char *content_type, size_t content_length, char *cookies,
                              const char *root, const char *script, const char *strings,
-                             const phrust_server_var *vars, size_t count);
+                             const phrust_server_var *vars, size_t count,
+                             const char *remote_addr, const unsigned char *body);
 
 /* --- script execution --- */
 

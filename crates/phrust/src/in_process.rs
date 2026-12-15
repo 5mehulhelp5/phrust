@@ -34,9 +34,9 @@ impl Worker {
             let count = served.clone();
             let pending = Rc::new(RefCell::new(None));
             let outgoing = pending.clone();
-            let result = thread.run(
+            let result = thread.run_http(
                 &self.script,
-                move || {
+                move |format| {
                     if limit != 0 && count.get() >= limit {
                         return None;
                     }
@@ -55,7 +55,7 @@ impl Worker {
                         script_name: req.script_name,
                         path_info: req.path_info,
                     };
-                    http.into_request_info(&handler).ok()
+                    http.into_worker_request(&handler, format).ok()
                 },
                 move |parts| {
                     if let Some(reply) = outgoing.take() {
