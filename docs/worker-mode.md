@@ -9,6 +9,10 @@ Phrust resets PHP session state for every request. See
 [shared cache and sessions](shared-store.md) for the optional Rust store,
 lock behavior and framework integration.
 
+This branch also offers an experimental [native request object](native-request.md)
+for workers that can run with a minimal `$_SERVER`. Existing scripts use the
+standard contract below.
+
 ## The contract
 
 `phrust_handle_request()` is a real PHP function, registered by phrust's SAPI at
