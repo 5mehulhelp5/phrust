@@ -92,7 +92,14 @@ an application restart. See [thread attachment](internals/memory.md#why-thread-a
 server. Use thread-safe extensions and avoid changing process-wide state
 such as the environment from a handler.
 
-On timeout the HTTP caller receives 504. A monitor signals Zend's atomic
+PHP's execution timer pauses while `phrust_handle_request()` waits for work.
+If the worker uses `set_time_limit(30)`, the next handler starts with the
+full 30 seconds even after an idle minute. The configured value persists
+until the worker changes it. An idle worker can also leave the loop and
+run shutdown code without inheriting an expired timer.
+
+Phrust separately enforces the server's `request_timeout`. On that timeout
+the HTTP caller receives 504. A monitor signals Zend's atomic
 VM interrupt flag, even when the client has disconnected. Only the owning
 thread invokes PHP. At a VM interrupt point the shim leaves the handler,
 aborts the outstanding native session and retires the interpreter. Cleanup

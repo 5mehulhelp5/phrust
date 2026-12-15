@@ -70,7 +70,8 @@ def fetch(port, path, body=None, headers=None, *, method=None):
 
 
 @contextmanager
-def server(children=4, limit=0, deadline=5, source=WORKER, *, ini="", extra="", in_process=True):
+def server(children=4, limit=0, deadline=5, source=WORKER, *, ini="", extra="", in_process=True,
+           stderr=None):
     port, status = ports()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -95,7 +96,7 @@ requests_per_child = {limit}
 {extra}
 """)
         proc = subprocess.Popen([BINARY, "serve", "--config", config],
-                                env=dict(os.environ, TMPDIR=directory))
+                                env=dict(os.environ, TMPDIR=directory), stderr=stderr)
         try:
             for _ in range(250):
                 assert proc.poll() is None, proc.returncode
@@ -356,6 +357,44 @@ def head_then_get():
         assert status == 200 and next_boot == boot and json.loads(body)[3] == 2, body
 
 
+def worker_execution_timer(in_process=True):
+    # PHP's timer can count wall time on Linux ZTS. An expired idle timer
+    # can log a fatal on SIGTERM even when the process exits with status 0.
+    source = r"""<?php
+$boot = bin2hex(random_bytes(6));
+while (phrust_handle_request(static function () use ($boot) {
+    if (isset($_GET['arm'])) set_time_limit(1);
+    if (isset($_GET['slow'])) {
+        $stop = microtime(true) + 3;
+        while (microtime(true) < $stop) {}
+    }
+    header('X-Worker: ' . $boot);
+    echo ini_get('max_execution_time');
+})) {}
+"""
+    with tempfile.TemporaryFile() as logs:
+        with server(1, source=source, in_process=in_process, stderr=logs) as (_, port, _, _):
+            status, body, boot = fetch(port, "/?arm")
+            assert status == 200 and body == b"1" and boot
+            time.sleep(1.4)
+            assert fetch(port, "/") == (200, b"1", boot)
+            time.sleep(1.4)
+        logs.seek(0)
+        output = logs.read().lower()
+        assert b"fatal error" not in output and b"maximum execution time" not in output, output
+
+    # The next handler still has a PHP execution limit, distinct from
+    # Phrust's five-second request deadline.
+    with tempfile.TemporaryFile() as logs:
+        with server(1, source=source, in_process=in_process, stderr=logs) as (_, port, _, _):
+            boot = fetch(port, "/?arm")[2]
+            assert fetch(port, "/?slow")[0] == 500
+            status, _, recovered = fetch(port, "/")
+            assert status == 200 and recovered and recovered != boot
+        logs.seek(0)
+        assert b"maximum execution time" in logs.read().lower()
+
+
 def stalled_worker():
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory) / "index.php"
@@ -422,6 +461,6 @@ if __name__ == "__main__":
     for test in (head_then_get, startup_failure, parallel, recycling, queued_recycling,
                  persistent_resources, request_stream_lifetime, live_worker_memory,
                  frequent_recycling, memory_recycling, deadline_and_drain,
-                 deadline_after_disconnect, stalled_worker):
+                 deadline_after_disconnect, worker_execution_timer, stalled_worker):
         test()
         print(test.__name__, "passed", flush=True)

@@ -53,10 +53,24 @@ PHP_FUNCTION(phrust_handle_request)
         Z_PARAM_FUNC(fci, fcc)
     ZEND_PARSE_PARAMETERS_END();
 
+    /* A worker runs inside one PHP request for its entire lifetime. A
+     * set_time_limit() in the last handler can otherwise expire while the
+     * queue is empty, failing the next handler or even graceful shutdown.
+     * Keep the configured limit and stop only the countdown while waiting.
+     * Both Zend calls must stay outside the Rust frames. */
+    if (EG(timeout_seconds) > 0) {
+        if (zend_atomic_bool_load_ex(&EG(timed_out))) {
+            zend_timeout();
+        }
+        zend_unset_timeout();
+    }
     int next = phrust_rs_worker_next_request();
     if (next == -2) {
         /* Failed SAPI activation. Rust has returned and this VM must exit. */
         zend_bailout();
+    }
+    if (EG(timeout_seconds) > 0) {
+        zend_set_timeout(EG(timeout_seconds), false);
     }
     if (next < 0) {
         /* Called outside worker mode. Returning false here would end the
