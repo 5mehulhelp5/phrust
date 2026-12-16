@@ -196,6 +196,17 @@ impl Fallback {
     }
 }
 
+/// Input delivered by phrust_handle_request in this worker pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestFormat {
+    /// Build the usual PHP CGI globals.
+    #[default]
+    Cgi,
+    /// Pass a scoped Phrust request to the callback.
+    Native,
+}
+
 /// `[[pool.route]]`
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -209,6 +220,8 @@ pub struct Route {
     pub prefix: String,
     /// Worker script this pool boots.
     pub worker: PathBuf,
+    /// Override the default worker pool's request format.
+    pub request_format: Option<RequestFormat>,
     /// Children in this pool.
     #[serde(default = "default_children")]
     pub children: usize,
@@ -239,6 +252,9 @@ pub struct Pool {
     /// How a request is isolated from the next one.
     #[serde(default, deserialize_with = "deserialize_isolation")]
     pub mode: Isolation,
+    /// Input for phrust_handle_request. CGI by default.
+    #[serde(default)]
+    pub request_format: RequestFormat,
     /// Let each child accept connections itself, with `SO_REUSEPORT`.
     ///
     /// Only meaningful under `worker`, where the application does its own
@@ -450,6 +466,7 @@ impl Default for Pool {
             requests_per_child: None,
             recycle_memory_mib: None,
             mode: Isolation::default(),
+            request_format: RequestFormat::Cgi,
             direct: false,
             in_process: false,
             preboot: false,
@@ -539,6 +556,24 @@ impl Config {
         if self.server.request_timeout == 0 {
             return Err("request_timeout must be positive".into());
         }
+        if self.pool.request_format == RequestFormat::Native
+            && (self.pool.mode != Isolation::Worker || self.php.worker.is_none())
+        {
+            return Err(
+                "pool.request_format = \"native\" requires worker mode and php.worker".into(),
+            );
+        }
+        if self
+            .pool
+            .route
+            .iter()
+            .any(|route| route.request_format.is_some())
+            && (self.pool.mode != Isolation::Worker || self.pool.direct)
+        {
+            return Err(
+                "pool.route.request_format requires worker mode with master dispatch".into(),
+            );
+        }
         if self.pool.in_process {
             if self.pool.mode != Isolation::Worker || self.php.worker.is_none() {
                 return Err("in-process mode requires --mode worker and --worker".into());
@@ -612,6 +647,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_request_format() {
+        let base = "[php]\nhandler='index.php'\nworker='worker.php'\n[pool]\n";
+        let native = "request_format='native'\n";
+        assert_eq!(
+            Config::parse(base).unwrap().pool.request_format,
+            RequestFormat::Cgi
+        );
+        assert!(Config::parse(&format!("{base}{native}")).is_err());
+        let worker = format!("{base}mode='worker'\n");
+        assert!(Config::parse(&format!("{worker}request_format='unknown'")).is_err());
+        let config = Config::parse(&format!("{worker}{native}[[pool.route]]\nprefix='/legacy'\nworker='legacy.php'\nrequest_format='cgi'")).unwrap();
+        assert_eq!(config.pool.request_format, RequestFormat::Native);
+        assert_eq!(
+            config.pool.route[0].request_format,
+            Some(RequestFormat::Cgi)
+        );
+    }
 
     #[test]
     fn in_process_requires_a_single_worker_pool() {

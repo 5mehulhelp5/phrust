@@ -15,7 +15,7 @@ use request::{RequestBuffers, ServerVar};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::thread::{self, ThreadId};
 
@@ -49,7 +49,11 @@ pub enum SysError {
 }
 
 unsafe extern "C" {
-    fn phrust_php_init(ini_overrides: *const c_char, ini_file: *const c_char) -> c_int;
+    fn phrust_php_init(
+        ini_overrides: *const c_char,
+        ini_file: *const c_char,
+        native_requests: bool,
+    ) -> c_int;
     fn phrust_php_shutdown();
     fn phrust_php_zts() -> c_int;
     fn phrust_php_heap() -> usize;
@@ -79,6 +83,8 @@ unsafe extern "C" {
         count: usize,
         remote_addr: *const c_char,
         body: *const u8,
+        script_name: *const c_char,
+        path_info: *const c_char,
     );
 }
 
@@ -192,7 +198,10 @@ pub fn init_with_ini_file(ini_overrides: &str, ini_file: Option<&Path>) -> Resul
             let path = file.as_ref().map_or(std::ptr::null(), |f| f.as_ptr());
             // SAFETY: exactly one initializer. Both inputs live through the
             // call, and the shim copies them into engine-owned storage.
-            if unsafe { phrust_php_init(ini.as_ptr(), path) } != 0 {
+            if unsafe {
+                phrust_php_init(ini.as_ptr(), path, NATIVE_REQUESTS.load(Ordering::Relaxed))
+            } != 0
+            {
                 return Err(SysError::Init);
             }
             PHASE.set(Phase::Idle);
@@ -226,6 +235,13 @@ pub fn shutdown() {
 pub fn is_zts() -> bool {
     // SAFETY: this only queries a build-time constant.
     unsafe { phrust_php_zts() != 0 }
+}
+
+static NATIVE_REQUESTS: AtomicBool = AtomicBool::new(false);
+
+/// Select callback input before booting PHP. Each zygote boots independently.
+pub fn set_native_requests(enabled: bool) {
+    NATIVE_REQUESTS.store(enabled, Ordering::Relaxed);
 }
 
 static RECYCLE_BYTES: AtomicUsize = AtomicUsize::new(0);

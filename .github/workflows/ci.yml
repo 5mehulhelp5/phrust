@@ -67,6 +67,16 @@ jobs:
             cargo test --locked -p phrust --test memory -- --test-threads=1 \
               fork_per_request_zygote_memory_is_stable
 
+      - name: Worker input on process-based PHP
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci bash -ec '
+            cargo build --locked --release -p phrust
+            python3 tests/native_request.py target/release/phrust --process-only
+            python3 tests/request_format.py target/release/phrust --process-only
+            python3 tests/psr7.py target/release/phrust --process-only
+            python3 tests/native_frameworks.py target/release/phrust --process-only
+          '
+
       - name: Release HTTP and lifecycle regressions
         run: |
           docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci bash -ec '
@@ -89,6 +99,10 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work phrust-dev-zts:ci bash -ec '
             cargo build --locked --release -p phrust
             python3 tests/in_process.py
+            python3 tests/native_request.py
+            python3 tests/request_format.py
+            python3 tests/psr7.py
+            python3 tests/native_frameworks.py
             python3 tests/php_ini.py target/zts/release/phrust --in-process
             python3 tests/store.py
             python3 tests/store_soak.py target/zts/release/phrust 20

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0-rc2 (unreleased)
+
+- Select CGI or native worker callbacks with `pool.request_format`,
+  per-route overrides or `--request-format`. CGI remains the default.
+- Add a scoped `Phrust\Request`, an optional [PSR-7 bridge](php/psr7/README.md)
+  and updated Symfony and Laravel worker recipes.
+- Clear Laravel's cached session drivers, authentication guards and scoped
+  instances after a request. Upgrade the copied PHP worker script as well as
+  the binary. Earlier scripts could carry attributes into a guest request.
+- Pause the PHP execution timer while workers wait for the next request.
+
 ## 1.0.0-rc1
 
 ### Fixed

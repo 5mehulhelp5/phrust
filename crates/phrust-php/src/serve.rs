@@ -145,7 +145,7 @@ impl HttpRequest {
         }
         // Keep the SAPI inputs required by PHP and .user.ini. Pass through
         // the HTTP fields without materialising a parallel CGI environment.
-        let (script_path, _, document_root) = script_context(script, self.script_name)?;
+        let (script_path, script_name, document_root) = script_context(script, self.script_name)?;
         Ok(WorkerRequest {
             info: RequestInfo {
                 method: self.method,
@@ -161,6 +161,8 @@ impl HttpRequest {
                 remote_addr: self.remote_addr,
                 document_root,
                 script_filename: script_path.to_owned(),
+                script_name,
+                path_info: self.path_info,
             }),
         })
     }

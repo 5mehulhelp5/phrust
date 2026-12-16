@@ -50,6 +50,8 @@ mode     = "request-cycle"
 
 # Optional with mode = "worker" and a ZTS build.
 # in_process = true
+# Optional with an RC2-compatible worker script. Default is "cgi".
+# request_format = "native"
 
 # Optional. Unset, it follows the model: never recycle under "worker",
 # once under "fork-per-request".
@@ -420,6 +422,40 @@ A status endpoint that needs credentials is one that ends up scraped with
 credentials in a config file.
 
 ## `[pool]`
+
+### `request_format`
+
+The RC2 worker pool accepts `"cgi"` (default) or `"native"`. The CLI
+option `--request-format cgi|native` overrides the pool default. An explicit
+`[[pool.route]]` value wins for that route. Restart to apply a change.
+
+```toml
+[php]
+docroot = "/srv/app/public"
+worker = "/srv/app/public/phrust-worker.php"
+
+[pool]
+mode = "worker"
+request_format = "native"
+
+[[pool.route]]
+prefix = "/legacy"
+worker = "/srv/legacy/worker.php"
+request_format = "cgi"
+```
+
+With native input, `phrust_handle_request()` passes one `Phrust\Request`
+to the callback and PHP gets a minimal `$_SERVER`. With CGI input the
+callback receives no arguments and the full CGI environment is built.
+Use an optional argument to support both. See the [worker example](native-request.md).
+`PHRUST_REQUEST_FORMAT` exposes the configured format to PHP.
+
+Native format requires worker mode and a worker script. It works with
+process workers, direct workers, preboot and in-process ZTS workers.
+Route overrides require master dispatch in a process-based worker pool.
+Request-cycle fallback pools keep their normal CGI environment.
+A script that explicitly calls `phrust_handle_native_request()` always
+selects native input, independent of this setting.
 
 ### `in_process`
 

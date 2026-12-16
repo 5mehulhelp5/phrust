@@ -49,30 +49,24 @@ bootstrap you skip is a smaller share of the total.
 
 ## The worker script
 
-It is short, and what is *not* in it matters as much as what is.
+Use the [RC2 worker](fixtures/laravel/public/phrust-worker.php). Existing
+installations must merge these changes into the copied worker script.
+A binary upgrade alone leaves that file unchanged.
 
-```php
-$app = require_once __DIR__.'/../bootstrap/app.php';
-$kernel = $app->make(Kernel::class);
+Laravel rebinds the request on every kernel call. Its session manager also
+caches drivers, and a store merges newly loaded session data into existing
+attributes. On a reused worker a later guest could inherit a previous
+user's identity. This occurred with both CGI and native input on our
+Laravel 13.26.1 fixture. The worker now drops those cached drivers and
+store bindings after the response, clears resolved authentication guards
+and releases scoped instances in a `finally` block. Laravel saves the
+session through its own middleware before this cleanup.
 
-$handler = static function () use ($kernel, ...): void {
-    $request = Request::capture();
-    $response = $kernel->handle($request);
-    $response->send();
-    $kernel->terminate($request, $response);
-};
-
-while (phrust_handle_request($handler)) {
-}
-```
-
-There is no container-resetting code, and that is deliberate. Laravel's own
-`Foundation/Http/Kernel.php` already does `$this->app->instance('request',
-$request)` and `Facade::clearResolvedInstance('request')` on every `handle()`.
-An earlier version of this script repeated both; removing them changed nothing,
-verified by injecting a real cross-request leak and confirming the tests caught
-it. Repeating what the framework already does would only imply the framework
-does not.
+The RC2 worker supports `request_format = "native"` under `[pool]` and
+the default `"cgi"`. It uses `Request::capture()` in both cases. If you
+have custom worker code, review how your services reset before enabling
+worker mode. Keep request-cycle mode until you can verify guest and
+signed-in requests on the same worker.
 
 ## What worker mode asks of your application
 

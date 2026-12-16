@@ -32,6 +32,15 @@ children = 4
 
 Restart. The kernel is now built once per child instead of once per request.
 
+### Optional native input in RC2
+
+The [RC2 worker](fixtures/symfony/public/phrust-worker.php) accepts either
+format. Compare it with an older copy before enabling
+`request_format = "native"` under `[pool]`. It adapts server fields before
+`Request::createFromGlobals()`, restores the boot environment, and retains
+the existing termination and service-reset steps. Restart with
+`--request-format cgi` to switch back. See [measurements](native-request.md).
+
 ### What it is worth
 
 ```bash

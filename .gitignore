@@ -1,3 +1,6 @@
 /target
 /apps
 /bench/bin/
+
+/php/psr7/vendor/
+/php/psr7/composer.lock

@@ -22,6 +22,10 @@ pub struct NativeInput {
     pub document_root: String,
     /// Resolved path for per-directory PHP settings.
     pub script_filename: String,
+    /// Virtual script path for framework base URL detection.
+    pub script_name: String,
+    /// Extra path following the script name.
+    pub path_info: String,
 }
 
 /// Input delivered to a worker after its handler has chosen a format.
@@ -86,6 +90,8 @@ impl RequestBuffers {
         let content_type = info.content_type.as_deref().map(|s| self.push(s));
         let cookies = info.cookies.as_deref().map(|s| self.push(s));
         let remote_addr = native.map(|input| self.push(&input.remote_addr));
+        let script_name = native.map(|input| self.push(&input.script_name));
+        let path_info = native.map(|input| self.push(&input.path_info));
         let mut root = native.map(|input| self.push(&input.document_root));
         let mut script = native.map(|input| self.push(&input.script_filename));
         for (key, text) in fields {
@@ -124,6 +130,8 @@ impl RequestBuffers {
                 self.vars.len(),
                 optional(remote_addr),
                 body.as_ptr(),
+                optional(script_name),
+                optional(path_info),
             );
         }
     }

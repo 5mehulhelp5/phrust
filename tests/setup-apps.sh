@@ -31,6 +31,9 @@ composer create-project 'laravel/laravel:^13' apps/laravel --no-dev
 (
     cd apps/laravel
     sed -i -e 's/^SESSION_DRIVER=.*/SESSION_DRIVER=file/' -e 's/^CACHE_STORE=.*/CACHE_STORE=file/' .env
+    cp -R ../../docs/fixtures/laravel/. .
     php artisan config:cache
     test -f vendor/autoload.php
 )
+
+composer install --working-dir=php/psr7 --no-dev --no-plugins --no-scripts

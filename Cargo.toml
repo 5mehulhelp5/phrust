@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/phrust-store", "crates/phrust-proto", "crates/phrust-sys", "crates/phrust-php", "crates/phrust-zygote", "crates/phrust-routing", "crates/phrust-master", "crates/phrust"]
 
 [workspace.package]
-version = "1.0.0-rc1"
+version = "1.0.0-rc2"
 edition = "2024"
 license = "MIT"
 

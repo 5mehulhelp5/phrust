@@ -2,6 +2,7 @@
 #define PHRUST_SHIM_H
 
 #include <stddef.h>
+#include <stdbool.h>
 
 /* --- engine lifecycle (process-global, once per process) --- */
 
@@ -9,7 +10,7 @@
  * `ini_overrides` is a newline-separated list of ini directives, or NULL.
  * `ini_file` selects the primary php.ini, or NULL for normal PHP discovery.
  * Returns 0 on success, -1 on failure. */
-int phrust_php_init(const char *ini_overrides, const char *ini_file);
+int phrust_php_init(const char *ini_overrides, const char *ini_file, bool native_requests);
 
 /* Stops the PHP engine. */
 void phrust_php_shutdown(void);
@@ -55,7 +56,8 @@ void phrust_set_request_info(char *method, char *request_uri, char *query_string
                              char *content_type, size_t content_length, char *cookies,
                              const char *root, const char *script, const char *strings,
                              const phrust_server_var *vars, size_t count,
-                             const char *remote_addr, const unsigned char *body);
+                             const char *remote_addr, const unsigned char *body,
+                             const char *script_name, const char *path_info);
 
 /* --- script execution --- */
 

@@ -209,6 +209,10 @@ pub fn render_config(app: Application, root: &Path) -> String {
     out.push_str("mode     = \"request-cycle\"\n");
     out.push_str("children = 4\n\n");
 
+    if worker_recipe(app).is_some() {
+        out.push_str("# Optional in worker mode with the RC2 worker script. Default is cgi.\n");
+        out.push_str("# request_format = \"native\"\n");
+    }
     match app.worker_support() {
         WorkerSupport::Proven => out.push_str(&format!(
             "# Worker mode: the application boots once and serves many requests.\n\

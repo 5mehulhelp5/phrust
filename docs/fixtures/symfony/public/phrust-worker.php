@@ -47,7 +47,12 @@ $served = 0;
 
 // One closure, built once: rebuilding it per request would allocate
 // needlessly and reset any static state inside it.
-$handler = static function () use ($kernel, $resetter, $environment, $bootId, &$served): void {
+$handler = static function (?Phrust\Request $input = null) use ($kernel, $resetter, $environment, $bootId, &$served): void {
+    // RC2 native workers build only the server fields HttpFoundation needs.
+    // Keep PHP's own input parsing and the framework's request factory.
+    if ($input !== null) {
+        $_SERVER = $input->serverParams() + $_SERVER;
+    }
     foreach ($environment as $name => $value) {
         $_ENV[$name] = $value;
         $_SERVER[$name] ??= $value;

@@ -12,7 +12,7 @@ mod in_process;
 mod init;
 mod supervisor;
 
-use config::Config;
+use config::{Config, RequestFormat};
 use phrust_zygote::Isolation;
 use supervisor::Supervisor;
 
@@ -88,6 +88,9 @@ enum Command {
         /// Requests a child serves before exiting. 0 means unlimited.
         #[arg(long)]
         requests_per_child: Option<u32>,
+        /// Worker callback input. Overrides pool.request_format.
+        #[arg(long, value_enum)]
+        request_format: Option<RequestFormat>,
         /// Let each child accept connections itself, with SO_REUSEPORT.
         /// Worker mode only.
         #[arg(long)]
@@ -143,6 +146,8 @@ enum Command {
         /// Isolation model: "worker", "request-cycle" or "fork-per-request".
         #[arg(long, default_value = "request-cycle")]
         isolation: String,
+        #[arg(long)]
+        native_requests: bool,
         /// Address each child binds itself, with SO_REUSEPORT.
         #[arg(long)]
         direct_listen: Option<SocketAddr>,
@@ -210,6 +215,7 @@ fn main() {
             ini,
             store,
             isolation,
+            native_requests,
             direct_listen,
             preboot,
             index,
@@ -221,6 +227,7 @@ fn main() {
             requests_per_child,
             recycle_memory_mib,
         } => {
+            phrust_php::set_native_requests(native_requests);
             phrust_php::set_worker_recycle_limit(recycle_memory_mib);
             let isolation = match isolation.parse::<Isolation>() {
                 Ok(isolation) => isolation,
@@ -293,6 +300,7 @@ fn main() {
             children,
             requests_per_child,
             mode,
+            request_format,
             direct,
             in_process,
             preboot,
@@ -357,6 +365,9 @@ fn main() {
             if let Some(direct) = direct {
                 settings.pool.direct = direct;
             }
+            if let Some(format) = request_format {
+                settings.pool.request_format = format;
+            }
             if let Some(in_process) = in_process {
                 settings.pool.in_process = in_process;
             }
@@ -410,6 +421,7 @@ fn configure_php(args: &mut Vec<std::ffi::OsString>, settings: &Config) {
 }
 
 fn serve(settings: Config) {
+    phrust_php::set_native_requests(settings.pool.request_format == RequestFormat::Native);
     phrust_php::set_worker_recycle_limit(settings.pool.recycle_memory_mib);
     if let Some(store) = &settings.store {
         let setup = if settings.pool.in_process {
@@ -536,6 +548,9 @@ fn serve(settings: Config) {
         requests_per_child.to_string().into(),
     ];
     configure_php(&mut args, &settings);
+    if settings.pool.request_format == RequestFormat::Native {
+        args.push("--native-requests".into());
+    }
     if let Some(docroot) = &docroot {
         args.push("--docroot".into());
         args.push(docroot.clone().into());
@@ -725,6 +740,10 @@ fn serve(settings: Config) {
                 args.push(prefix.clone().into());
             }
             configure_php(&mut args, &settings);
+            if route.request_format.unwrap_or(settings.pool.request_format) == RequestFormat::Native
+            {
+                args.push("--native-requests".into());
+            }
             if let Some(docroot) = &docroot {
                 args.push("--docroot".into());
                 args.push(docroot.clone().into());

@@ -71,12 +71,15 @@ def fetch(port, path, body=None, headers=None, *, method=None):
 
 @contextmanager
 def server(children=4, limit=0, deadline=5, source=WORKER, *, ini="", extra="", in_process=True,
-           stderr=None):
+           stderr=None, args=(), public=None):
     port, status = ports()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         script = root / "index.php"
         script.write_text(source)
+        if public is not None:
+            script = public / "phrust-worker.php"
+            assert script.is_file(), script
         (root / "style.css").write_text("body {}")
         config = root / "phrust.toml"
         config.write_text(f"""
@@ -85,7 +88,7 @@ listen = "{HOST}:{port}"
 status_listen = "{HOST}:{status}"
 request_timeout = {deadline}
 [php]
-docroot = "{root}"
+docroot = "{public or root}"
 worker = "{script}"
 ini = '''{ini}'''
 [pool]
@@ -95,7 +98,7 @@ children = {children}
 requests_per_child = {limit}
 {extra}
 """)
-        proc = subprocess.Popen([BINARY, "serve", "--config", config],
+        proc = subprocess.Popen([BINARY, "serve", "--config", config, *args],
                                 env=dict(os.environ, TMPDIR=directory), stderr=stderr)
         try:
             for _ in range(250):

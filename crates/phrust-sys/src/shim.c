@@ -37,6 +37,9 @@
 /* returns true — or false when this child should retire.                     */
 /* ------------------------------------------------------------------------ */
 
+/* Set once before module startup and before attaching any ZTS worker. */
+static bool phrust_native_requests;
+
 extern int phrust_rs_worker_next_request(bool native);
 extern int phrust_rs_worker_finish(int failed);
 
@@ -53,6 +56,13 @@ static void phrust_worker_call(INTERNAL_FUNCTION_PARAMETERS, bool native)
     ZEND_PARSE_PARAMETERS_START(1, 1)
         Z_PARAM_FUNC(fci, fcc)
     ZEND_PARSE_PARAMETERS_END();
+
+    if (native && phrust_native_requests && !fcc.function_handler->common.num_args
+            && !(fcc.function_handler->common.fn_flags & ZEND_ACC_VARIADIC)) {
+        zend_throw_error(NULL, "Native request format requires a callback accepting Phrust\\Request. "
+            "Update the worker or set pool.request_format to cgi");
+        RETURN_THROWS();
+    }
 
     /* A worker runs inside one PHP request for its entire lifetime. A
      * set_time_limit() in the last handler can otherwise expire while the
@@ -174,7 +184,7 @@ static void phrust_dispatch(INTERNAL_FUNCTION_PARAMETERS, bool native)
 
 PHP_FUNCTION(phrust_handle_request)
 {
-    phrust_dispatch(INTERNAL_FUNCTION_PARAM_PASSTHRU, false);
+    phrust_dispatch(INTERNAL_FUNCTION_PARAM_PASSTHRU, phrust_native_requests);
 }
 
 PHP_FUNCTION(phrust_handle_native_request)
@@ -186,6 +196,7 @@ PHP_FUNCTION(phrust_handle_native_request)
 
 static PHP_MINIT_FUNCTION(phrust)
 {
+    REGISTER_STRING_CONSTANT("PHRUST_REQUEST_FORMAT", phrust_native_requests ? "native" : "cgi", CONST_PERSISTENT);
     phrust_register_request();
     return php_session_register_module(&phrust_session_module);
 }
@@ -236,15 +247,14 @@ extern size_t phrust_rs_read_post(char *buffer, size_t count_bytes);
 static int phrust_server_context = 0;
 
 static _Thread_local char *ri_cookies;
-static _Thread_local const char *ri_root;
-static _Thread_local const char *ri_script;
 static int phrust_pre_request_init(void);
 
 void phrust_set_request_info(char *method, char *request_uri, char *query_string,
                              char *content_type, size_t content_length, char *cookies,
                              const char *root, const char *script, const char *strings,
                              const phrust_server_var *vars, size_t count,
-                             const char *remote_addr, const unsigned char *body)
+                             const char *remote_addr, const unsigned char *body,
+                             const char *script_name, const char *path_info)
 {
     SG(request_info).request_method = method;
     SG(request_info).request_uri = request_uri;
@@ -253,6 +263,8 @@ void phrust_set_request_info(char *method, char *request_uri, char *query_string
     SG(request_info).cookie_data = ri_cookies = cookies;
     ri_root = root;
     ri_script = script;
+    ri_script_name = script_name;
+    ri_path_info = path_info;
     ri_strings = strings;
     ri_vars = vars;
     ri_count = count;
@@ -394,8 +406,9 @@ static const char PHRUST_INI_DEFAULTS[] =
 
 #include "ini_check.h"
 
-int phrust_php_init(const char *ini_overrides, const char *ini_file)
+int phrust_php_init(const char *ini_overrides, const char *ini_file, bool native_requests)
 {
+    phrust_native_requests = native_requests;
     size_t defaults_len = strlen(PHRUST_INI_DEFAULTS);
     size_t overrides_len = ini_overrides ? strlen(ini_overrides) : 0;
     char *entries = malloc(defaults_len + overrides_len + 1);

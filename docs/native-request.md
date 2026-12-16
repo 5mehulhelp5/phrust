@@ -1,26 +1,54 @@
-# Native worker requests
+# Native worker requests in RC2
 
-This local experiment tests how much work Phrust can skip when PHP asks for
-HTTP data directly. The standard [worker API](worker-mode.md) remains the
-default. The experiment is opt-in and has no new TOML setting.
+The [worker API](worker-mode.md) uses CGI by default. Choose native
+input to pass HTTP data directly to a callback. Start with a worker
+that accepts both formats so you can switch back without a code change.
+
+```toml
+[php]
+docroot = "/srv/app/public"
+worker = "/srv/app/public/worker.php"
+
+[pool]
+mode = "worker"
+request_format = "native"
+children = 4
+```
+
+Save this as `public/worker.php`.
 
 ```php
 <?php
-$handle = static function (Phrust\Request $request): void {
+$handle = static function (?Phrust\Request $input = null): void {
     header('Content-Type: application/json');
     echo json_encode([
-        'method' => $request->method(),
-        'path' => $request->path(),
-        'trace' => $request->header('X-Trace'),
+        'method' => $input?->method() ?? $_SERVER['REQUEST_METHOD'],
+        'path' => $input?->path() ?? explode('?', $_SERVER['REQUEST_URI'], 2)[0],
+        'trace' => $input ? $input->header('X-Trace') : ($_SERVER['HTTP_X_TRACE'] ?? null),
     ], JSON_THROW_ON_ERROR);
 };
 
-while (phrust_handle_native_request($handle)) {}
+while (phrust_handle_request($handle)) {}
 ```
 
-Save this as the worker script in a [worker pool](worker-mode.md#the-contract).
-The same loop works on process workers, direct workers and in-process ZTS
-workers. Request-cycle scripts do not own a worker loop.
+Start with `phrust serve --config phrust.toml`. Restart with
+`--request-format cgi` for the default behavior. With CGI the callback
+gets zero arguments. With native it receives one `Phrust\Request`.
+`PHRUST_REQUEST_FORMAT` exposes the configured format. The low-level
+`phrust_handle_native_request()` always requests native input, even if
+the configured format is CGI. Prefer `phrust_handle_request()` for
+configuration-driven switching.
+
+- [Symfony](running-symfony.md) and [Laravel](running-laravel.md) worker
+  scripts shipped by RC2 adapt input before using the framework request
+  factory. Upgrade older copies of the scripts. The Laravel session reset
+  matters in both formats.
+- For PSR-7 applications, the optional [Composer adapter](../php/psr7/README.md)
+  handles requests, uploads and responses. Pass a callable to
+  `Phrust\Psr7\Worker::run()`.
+- See [pool settings](configuration.md#request_format) for route overrides.
+  Process workers, direct workers, preboot and ZTS workers support native
+  input. Request-cycle scripts do not own a worker loop.
 
 ## Request lifetime
 
@@ -33,6 +61,7 @@ workers. Request-cycle scripts do not own a worker loop.
 | `header(string $name)` | First case-insensitive match, or `null` |
 | `headers()` | List of name and value pairs, including repeated fields |
 | `body()` | Complete buffered body as a binary-safe string |
+| `serverParams()` | HTTP and script CGI fields for framework adapters, built on demand |
 
 Read a field once if you need it repeatedly. Each accessor returns a
 PHP-owned value. `header()` scans the header list. `headers()` materializes
@@ -53,9 +82,10 @@ serialization and nested dispatch are disabled.
 2. PHP receives the method, path, query, content type, cookies and body
    needed by its SAPI. Phrust still supplies the script path and document
    root for per-directory PHP settings. Native callbacks get
-   `$_SERVER['PHRUST_WORKER']` and PHP's request timing fields. Code that
-   needs `REQUEST_URI`, `HTTP_*`, environment keys or other CGI variables
-   should keep using `phrust_handle_request()`.
+   `$_SERVER['PHRUST_WORKER']` and PHP's request timing fields. Calling
+   `$input->serverParams()` returns a separate array without importing the
+   environment or mutating globals. Choose CGI if your app depends on
+   process environment variables in `$_SERVER`.
 3. The C shim creates a request object and checks its identity against
    the active object on this worker thread. Rust owns the backing bytes.
    The shim clears the object on return or bailout before the next request
@@ -67,7 +97,12 @@ timeouts, fatal-error handling and worker recycling remain in place. The
 application still owns resets of its own globals, statics and services.
 Frameworks that build a request from globals need an adapter to opt in.
 
-## Local measurements
+## Symfony and Laravel measurements
+
+See the [RC2 worker comparison](rc2-workers.md) for the application routes,
+server CPU, throughput and raw measurements.
+
+## Earlier prototype measurements
 
 These are short loopback experiments on one Intel Core Ultra 7 265K.
 Four PHP workers, 64 persistent HTTP/1.1 connections and one load stream at

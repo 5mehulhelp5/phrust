@@ -1,0 +1,14 @@
+{
+    "name": "phrust/psr7",
+    "description": "PSR-7 request and response adapter for Phrust worker scripts",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "guzzlehttp/psr7": "^3.0",
+        "psr/http-message": "^2.0"
+    },
+    "autoload": {
+        "psr-4": { "Phrust\\Psr7\\": "src/" }
+    }
+}

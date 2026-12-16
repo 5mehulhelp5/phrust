@@ -166,3 +166,20 @@ experiment separate from the in-process comparison.
   both servers at ~50k req/s regardless of workers or concurrency, which turned a
   real 66-85% gap into a published 5%. If a benchmark's numbers stop responding
   to the variable you are changing, you are measuring the instrument.
+
+## RC2 worker input checks
+
+After installing the disposable applications with `bash tests/setup-apps.sh`,
+run these checks in the ZTS development image.
+
+```bash
+for test in native_request request_format psr7 native_frameworks; do
+  python3 -B "tests/$test.py" target/zts/release/phrust
+done
+```
+
+For NTS use `target/release/phrust --process-only`. The configuration and
+native lifetime checks need only the binary. The PSR-7 tests need
+`composer install --working-dir=php/psr7 --no-dev`. The framework check
+requires the RC2 worker scripts and fixture routes in both applications.
+It interleaves two users and an anonymous visitor on one reused worker.

@@ -18,6 +18,7 @@
 
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Facade;
 
 define('LARAVEL_START', microtime(true));
 
@@ -32,23 +33,36 @@ $served = 0;
 
 // One closure, built once: rebuilding it per request would allocate
 // needlessly and reset any static state inside it.
-$handler = static function () use ($kernel, $bootId, &$served): void {
+$handler = static function (?Phrust\Request $input = null) use ($app, $kernel, $bootId, &$served): void {
+    // RC2 native workers build only the server fields HttpFoundation needs.
+    // Keep PHP's own input parsing and the framework's request factory.
+    if ($input !== null) {
+        $_SERVER = $input->serverParams() + $_SERVER;
+    }
     $request = Request::capture();
 
-    // Note what is NOT here. Laravel's own kernel rebinds the request and
-    // clears the resolved facade on every handle() — Foundation/Http/Kernel.php
-    // does `$this->app->instance('request', $request)` and
-    // `Facade::clearResolvedInstance('request')` itself. An earlier version of
-    // this script repeated both; removing them changed nothing, verified by
-    // injecting a real cross-request leak and watching the tests catch it.
-
-    $response = $kernel->handle($request);
-
-    $response->headers->set('X-Phrust-Boot', $bootId);
-    $response->headers->set('X-Phrust-Requests', (string) ++$served);
-
-    $response->send();
-    $kernel->terminate($request, $response);
+    try {
+        $response = $kernel->handle($request);
+        $response->headers->set('X-Phrust-Boot', $bootId);
+        $response->headers->set('X-Phrust-Requests', (string) ++$served);
+        $response->send();
+        $kernel->terminate($request, $response);
+    } finally {
+        // Laravel merges a loaded session into the driver's existing attributes.
+        // Release cached stores after the middleware has saved this response.
+        // The session manager itself is also held by StartSession middleware.
+        if ($app->resolved('session')) {
+            $app->make('session')->forgetDrivers();
+            $app->forgetInstance('session.store');
+            Facade::clearResolvedInstance('session.store');
+        }
+        if ($app->resolved('auth')) {
+            $app->make('auth')->forgetGuards();
+            $app->forgetInstance('auth.driver');
+            Facade::clearResolvedInstance('auth.driver');
+        }
+        $app->forgetScopedInstances();
+    }
 };
 
 // The loop function differs by server, the handler does not. FrankenPHP's

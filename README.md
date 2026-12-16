@@ -1,7 +1,9 @@
 # Phrust
 
-A Rust HTTP/1.1 server with embedded PHP. **1.0.0-rc1** is a release candidate
-under active development.
+A Rust HTTP/1.1 server with embedded PHP. This branch prepares **1.0.0-rc2**.
+Its [configurable worker input](docs/native-request.md) and
+[PSR-7 adapter](php/psr7/README.md) require a local build. The public
+installer still targets the published release.
 
 ## Install
 

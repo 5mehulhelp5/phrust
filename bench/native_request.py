@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from statistics import median
 import socket
@@ -20,6 +21,7 @@ SECONDS = int(os.getenv("SECONDS_PER_RUN", "4"))
 ROUNDS = int(os.getenv("ROUNDS", "5"))
 COOLDOWN = float(os.getenv("COOLDOWN", "0"))
 LOAD = os.getenv("OHA", "bench/bin/oha")
+FRAMEWORKS = os.getenv("FRAMEWORKS")
 KINETIS = Path(os.environ["KINETIS"]).resolve() if os.getenv("KINETIS") else None
 BASE = None if KINETIS else Path(os.environ["BASELINE"]).resolve()
 CANDIDATE = http.BINARY
@@ -35,6 +37,8 @@ if KINETIS:
 
 def workload(name, mode):
     native = mode == "native"
+    if FRAMEWORKS:
+        return None, '/whoami' if name == 'symfony' else '/up', None, None
     if KINETIS:
         root = str(KINETIS).replace("\\", "\\\\").replace("'", "\\'")
         if mode == "franken":
@@ -66,12 +70,14 @@ def workload(name, mode):
 
 
 @contextmanager
-def franken(source):
+def franken(source, public=None):
     # Optional reference only. Record the bundled PHP version with every run.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         port, _ = http.ports()
-        (root / 'index.php').write_text(source)
+        if public is None:
+            (root / 'index.php').write_text(source)
+        script = 'phrust-worker.php' if public else 'index.php'
         (root / 'bench.ini').write_text(INI)
         config = root / 'Caddyfile'
         config.write_text(f"""{{
@@ -80,15 +86,15 @@ def franken(source):
     frankenphp {{
         num_threads 5
         worker {{
-            file {root}/index.php
+            file {public or root}/{script}
             num 4
         }}
     }}
 }}
 :{port} {{
     bind {http.HOST}
-    root {root}
-    rewrite * /index.php
+    root {public or root}
+    rewrite * /{script}
     php
 }}
 """)
@@ -169,15 +175,24 @@ def sample(name, mode, server, iteration):
         time.sleep(COOLDOWN)
     proc, port = server
     _, path, body, expected = workload(name, mode)
-    headers = {"X-Label": LABEL} if name != "echo" else {}
+    headers = {"X-Label": LABEL} if name != "echo" and not FRAMEWORKS else {}
     if body:
         headers['Content-Type'] = 'application/json'
 
     def verify():
         result = http.fetch(port, path, body, headers)
+        if FRAMEWORKS:
+            code, payload, _ = result
+            assert code == 200, (name, mode, code, payload[:100])
+            if name == 'symfony':
+                assert re.fullmatch(rb'area=WHOAMI user=anonymous roles=- session=- pid=\d+\n', payload), payload[:100]
+            else:
+                assert b'Application up' in payload and b'HTTP request received' in payload, payload[:100]
+            return len(payload)
         assert result[:2] == (200, expected), (name, mode, result[:2], expected)
+        return len(expected)
 
-    verify()
+    size = verify()
     cmd = ["taskset", "-c", CLIENT, LOAD, "--no-tui", "--output-format", "json",
            "-z", f"{SECONDS if iteration else 2}s", "-w", "-c", "64", "-t", "8s", "-r", "0",
            "--disable-compression", "--http-version", "1.1"]
@@ -196,7 +211,10 @@ def sample(name, mode, server, iteration):
     n = result["statusCodeDistribution"]["200"]
     assert n > 0 and result["statusCodeDistribution"] == {'200': n} and not result["errorDistribution"]
     summary = result["summary"]
-    assert summary["successRate"] == 1 and n * len(expected) == summary["totalData"]
+    assert summary["successRate"] == 1
+    # Laravel includes render time in the HTML and Symfony includes a worker PID.
+    tolerance = 10 if FRAMEWORKS else 0
+    assert abs(summary["totalData"] - n * size) <= n * tolerance
     return dict(name=name, mode=mode, round=iteration, n=n, rps=n/summary["total"],
                 p95_ms=result["latencyPercentiles"]["p95"]*1000,
                 ticks=ticks, cpu_us=1e6*ticks/TICKS/n)
@@ -205,6 +223,8 @@ def sample(name, mode, server, iteration):
 def main():
     if not __debug__ or ROUNDS < 1 or SECONDS < 1 or COOLDOWN < 0:
         raise SystemExit('Enable assertions and use positive durations')
+    if FRAMEWORKS and KINETIS:
+        raise SystemExit('Choose either FRAMEWORKS or KINETIS')
     OUT.mkdir(parents=True, exist_ok=False)
     modes = ['standard', 'native', 'amphp'] if KINETIS else ['baseline', 'standard', 'native']
     if FRANKEN:
@@ -214,6 +234,8 @@ def main():
     if KINETIS and os.getenv('KINETIS_CONTROL'):
         modes = ['standard', 'cgi-lite', 'native'] + (['franken-lite'] if FRANKEN else [])
     workloads = ['plaintext', 'json'] if KINETIS else ['echo', 'json', 'post']
+    if FRAMEWORKS:
+        workloads = ['symfony', 'laravel']
     meta = dict(modes=modes, affinity=sorted(os.sched_getaffinity(0)), client=CLIENT, ticks=TICKS, seconds=SECONDS,
                 rounds=ROUNDS, cooldown=COOLDOWN, tokio=os.getenv('TOKIO_WORKER_THREADS', 'default'),
                 hashes={str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -221,6 +243,9 @@ def main():
     if KINETIS:
         meta['cli'] = subprocess.check_output(['php', '-v'], text=True).strip()
         meta['dependencies'] = hashlib.sha256((KINETIS / "composer.lock").read_bytes()).hexdigest()
+    if FRAMEWORKS:
+        meta['apps'] = {app: hashlib.sha256(Path(f'apps/{app}/composer.lock').read_bytes()).hexdigest()
+                        for app in workloads}
     if FRANKEN:
         meta['franken'] = subprocess.check_output([FRANKEN, 'version'], text=True).strip()
     (OUT/'config.json').write_text(json.dumps(meta, indent=2))
@@ -228,17 +253,24 @@ def main():
     rows = []
     for name in os.getenv('WORKLOADS', ' '.join(workloads)).split():
         assert name in workloads
+        public = None
+        if FRAMEWORKS:
+            public = Path(f'apps/{name}/public').resolve()
+            os.environ.update(APP_ENV='prod' if name == 'symfony' else 'production', APP_DEBUG='0')
         with ExitStack() as stack:
             servers = {}
             for mode in modes:
                 source, *_ = workload(name, mode)
                 if mode.startswith('franken'):
-                    servers[mode] = stack.enter_context(franken(source))
+                    servers[mode] = stack.enter_context(franken(source, public))
                 elif mode.startswith('amphp'):
                     servers[mode] = stack.enter_context(amphp(mode == 'amphp-jit'))
                 else:
                     http.BINARY = BASE if mode == 'baseline' else CANDIDATE
-                    servers[mode] = stack.enter_context(http.server(4, source=source, ini=INI))[:2]
+                    extra = 'request_format="native"' if FRAMEWORKS and mode == 'native' else ''
+                    servers[mode] = stack.enter_context(
+                        http.server(4, source=source or '', ini=INI, extra=extra, public=public)
+                    )[:2]
                 sample(name, mode, servers[mode], 0)
             for i in range(ROUNDS):
                 offset = i % len(modes)
