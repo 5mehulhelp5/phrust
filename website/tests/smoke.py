@@ -142,7 +142,7 @@ def check_pages():
     version = re.search(r"version='([^']+)'", get('/install.sh', None).decode()).group(1)
     assert f'Installer {version}' in pages['/'].body
     assert f'installer ships {version}' in pages['/docs'].body
-    assert '<span>1.0.0</span>' in pages['/'].body
+    assert f'<span>{version}</span>' in pages['/'].body
     assert '/docs/amphp' in pages['/'].links and '/docs/amphp' in pages['/docs/workers'].links
     assert 'Experimental' in pages['/docs/amphp'].body and 'amp-overlap' in pages['/docs/amphp'].ids
     amp = get('/docs/amphp.md', 'text/markdown').decode()

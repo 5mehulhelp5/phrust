@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "phrust-master"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "phrust-php"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "phrust-sys",
  "thiserror",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "phrust-proto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "postcard",
  "serde",
@@ -311,11 +311,11 @@ dependencies = [
 
 [[package]]
 name = "phrust-routing"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "phrust-store"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "lmdb",
  "serde",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "phrust-sys"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cc",
  "phrust-store",

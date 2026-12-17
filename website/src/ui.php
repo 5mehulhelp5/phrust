@@ -4,7 +4,7 @@ declare(strict_types=1);
 const AUTHOR_GITHUB = 'https://github.com/jakwinkler';
 const REPO = AUTHOR_GITHUB.'/phrust';
 const ORIGIN = 'https://phrust.dev';
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const INSTALL_VERSION = VERSION;
 const ROOT = __DIR__ . '/..';
 

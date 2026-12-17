@@ -8,9 +8,9 @@ fail() {
 }
 
 install_phrust() {
-    version='1.0.0'
-    digest='e2fe9fc35a26b06e9793aeb065d9c2b4c849c9708ce3856d91b4208f01fa7de3'
-    url="https://phrust.dev/releases/$version/phrust-$version-linux-x86_64-fd99c284caec.tar.gz"
+    version='1.0.1'
+    digest='8d17798ea74bf8187d118b9cf214871ed1198fba739cdc26542d2900fb21c37b'
+    url="https://phrust.dev/releases/$version/phrust-$version-linux-x86_64-78b87dba4fc8.tar.gz"
     [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] ||
         fail 'This release supports Linux x86-64. See https://phrust.dev/docs for other options.'
     for tool in curl sha256sum tar gzip getconf mktemp; do

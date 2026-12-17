@@ -1,7 +1,7 @@
 # Phrust
 
 Phrust embeds PHP in a Rust HTTP/1.1 server. Run an existing PHP application
-with a fresh request cycle or boot it once per worker. [Phrust 1.0.0](https://github.com/jakwinkler/phrust/releases/tag/v1.0.0)
+with a fresh request cycle or boot it once per worker. [Phrust 1.0.1](https://github.com/jakwinkler/phrust/releases/tag/v1.0.1)
 includes [configurable worker input](docs/native-request.md) and supports an
 optional [PSR-7 adapter](php/psr7/README.md).
 
