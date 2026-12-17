@@ -1,8 +1,10 @@
 # Phrust vs FrankenPHP
 
-For the [1.0.1 release checks](1.0.1.md#release-checks), compare Phrust
-with 1.0.0 on matching PHP 8.5.13 packages. The three-server comparison
-there uses a different PHP patch for FrankenPHP.
+**Phrust 1.0.1 vs 1.0.0** · On matching PHP 8.5.13 packages, the median
+of twelve 60-second runs fell from 37,488 to 37,392 req/s on Symfony
+(−0.25%) and from 26,526 to 26,462 on Laravel (−0.24%). Shorter runs
+favored 1.0.1. See the [release checks](1.0.1.md#release-checks) for CPU,
+memory, the shorter comparison and individual measurements.
 
 For RC2, see [Magento, Symfony and Laravel by mode](rc2-modes.md),
 the [native worker comparison](rc2-workers.md) and

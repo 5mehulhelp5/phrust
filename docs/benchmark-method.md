@@ -20,8 +20,12 @@ python3 -B bench/release_compare.py \
 
 Choose disjoint CPU sets available on your machine and a fresh output directory.
 Use `--check` for a short validation run. For the longer comparison, omit
-`--frankenphp bench/bin/frankenphp` and add `--seconds 60`. The output
-includes the raw oha samples, `report.json` and `runs.csv`.
+`--frankenphp bench/bin/frankenphp` and add `--seconds 60`. Run twice,
+swapping the paths passed to `--baseline` and `--candidate` on the second
+run to reverse the startup order. Use the actual version in each report
+to group the measurements. The published 60-second CSV uses version
+numbers. In the 10-second CSV, baseline is 1.0.0 and candidate is 1.0.1.
+The output includes the raw oha samples, `report.json` and `runs.csv`.
 The three-server run uses the original FrankenPHP
 and oha binaries identified [below](#prepare-a-repeat-run).
 
