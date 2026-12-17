@@ -238,7 +238,7 @@ pub struct Route {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
-    /// Number of children, and therefore the concurrency limit.
+    /// Number of workers. In AMPHP mode each worker has its own slots.
     #[serde(default = "default_children")]
     pub children: usize,
     /// Requests a child serves before exiting. `0` means never recycle.
@@ -266,6 +266,11 @@ pub struct Pool {
     /// Run PHP worker threads inside the HTTP process with a ZTS build.
     #[serde(default)]
     pub in_process: bool,
+    /// Opt in to the local RC2 AMPHP driver. Requires an async-aware worker.
+    #[serde(default)]
+    pub amphp: bool,
+    /// Maximum concurrent handlers per AMPHP worker.
+    pub amphp_concurrency: Option<usize>,
     /// Boot the worker script in the zygote and fork children into it.
     ///
     /// Worker mode otherwise boots the application once per child, so N workers
@@ -469,6 +474,8 @@ impl Default for Pool {
             request_format: RequestFormat::Cgi,
             direct: false,
             in_process: false,
+            amphp: false,
+            amphp_concurrency: None,
             preboot: false,
             fallback_children: 0,
             route: Vec::new(),
@@ -523,6 +530,48 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        // Keep a valid cap when switching the driver off. The cap alone
+        // never changes which request model runs.
+        if !(1..=32).contains(&self.pool.amphp_concurrency.unwrap_or(1)) {
+            return Err("pool.amphp_concurrency must be in 1..=32".into());
+        }
+        if self.pool.amphp {
+            if !cfg!(feature = "amphp") {
+                return Err("pool.amphp requires a build with --features amphp".into());
+            }
+            if !self.pool.in_process || self.pool.request_format != RequestFormat::Native {
+                return Err(
+                    "pool.amphp requires in_process=true and request_format=\"native\"".into(),
+                );
+            }
+            if !self
+                .pool
+                .children
+                .checked_mul(self.pool.amphp_concurrency.unwrap_or(1))
+                .is_some_and(phrust_master::Pool::supports_concurrency)
+            {
+                return Err("invalid pool.children × pool.amphp_concurrency capacity".into());
+            }
+            if !self.server.listen.ip().is_loopback() {
+                return Err("experimental pool.amphp requires a loopback listener".into());
+            }
+            if self.pool.requests_per_child() != 0
+                || self.pool.recycle_memory_mib.is_some()
+                || self.server.status_listen.is_some()
+                || self.store.is_some()
+            {
+                return Err("pool.amphp does not support recycling, status_listen or store".into());
+            }
+            if self.php.ini_file.is_some()
+                || self
+                    .php
+                    .ini
+                    .to_ascii_lowercase()
+                    .contains("disable_functions")
+            {
+                return Err("pool.amphp manages disabled PHP functions and cannot use ini_file or disable_functions".into());
+            }
+        }
         if let Some(path) = &self.php.ini_file {
             let error = |e| format!("cannot read php.ini_file '{}': {e}", path.display());
             if !path.metadata().map_err(error)?.is_file() {
@@ -647,6 +696,63 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amphp_requires_explicit_opt_in_and_supported_settings() {
+        let base = "[server]\nlisten='127.0.0.1:8080'\n[php]\nhandler='worker.php'\nworker='worker.php'\n[pool]\nmode='worker'\nin_process=true\nchildren=1\nrequest_format='native'\n";
+        assert!(!Config::parse(base).unwrap().pool.amphp);
+        assert!(Config::parse(&format!("{base}amphp=false\n")).is_ok());
+        let off = Config::parse(&format!("{base}amphp=false\namphp_concurrency=20")).unwrap();
+        assert!(!off.pool.amphp);
+        assert_eq!(off.pool.amphp_concurrency, Some(20));
+        assert!(
+            !Config::parse(&format!("{base}amphp_concurrency=4"))
+                .unwrap()
+                .pool
+                .amphp
+        );
+        assert!(Config::parse(&format!("{base}amphp_concurrency=0")).is_err());
+        assert!(Config::parse(&format!("{base}amphp='true'")).is_err());
+        let on = format!("{base}amphp=true\n");
+        if !cfg!(feature = "amphp") {
+            assert!(Config::parse(&on).unwrap_err().contains("--features amphp"));
+            return;
+        }
+        assert!(Config::parse(&on).unwrap().pool.amphp);
+        for children in [2, 4] {
+            let config = on.replace("children=1", &format!("children={children}"));
+            assert!(Config::parse(&format!("{config}amphp_concurrency=5")).is_ok());
+        }
+        let huge = on.replace("children=1", "children=9223372036854775807");
+        assert!(Config::parse(&format!("{huge}amphp_concurrency=32")).is_err());
+        for n in [1, 4, 20, 32] {
+            let pool = Config::parse(&format!("{on}amphp_concurrency={n}"))
+                .unwrap()
+                .pool;
+            assert_eq!(pool.amphp_concurrency, Some(n));
+        }
+        for extra in [
+            "amphp_concurrency=0",
+            "amphp_concurrency=33",
+            "requests_per_child=10",
+            "recycle_memory_mib=1",
+            "direct=true",
+            "preboot=true",
+            "fallback_children=1",
+        ] {
+            assert!(Config::parse(&format!("{on}{extra}")).is_err(), "{extra}");
+        }
+        for (from, to) in [
+            ("127.0.0.1", "0.0.0.0"),
+            ("children=1", "children=0"),
+            ("in_process=true", "in_process=false"),
+            ("'native'", "'cgi'"),
+            ("[php]", "status_listen='127.0.0.1:8081'\n[php]"),
+            ("[php]", "[php]\nini='disable_functions=exec'"),
+        ] {
+            assert!(Config::parse(&on.replace(from, to)).is_err(), "{to}");
+        }
+    }
 
     #[test]
     fn worker_request_format() {

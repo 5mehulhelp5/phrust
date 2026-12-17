@@ -192,19 +192,31 @@ const soak = one('.soak-chart');
 if (soak) {
     const slider = one('#soak-time');
     const plot = one('.soak-plot');
+    const axis = plot.querySelector('svg').viewBox.baseVal;
+    const minuteSamples = soak.hasAttribute('data-top');
     const series = Array.from(soak.querySelectorAll('polyline'), (line) => ({
         points: Array.from(line.points),
         value: soak.querySelector('.soak-legend .' + line.getAttribute('class') + ' b'),
     }));
     function inspect() {
-        const seconds = slider.valueAsNumber;
-        const time = new Date(seconds * 1000).toISOString().slice(11, 19);
-        one('.soak-marker').style.left = (100 * seconds / slider.max) + '%';
+        const x = slider.valueAsNumber;
+        const pad = (n) => String(n).padStart(2, '0');
+        const phase = x % 10 === 1 ? 'Burst' : x % 10 === 0 ? 'Quiet' : 'Paced';
+        const time = minuteSamples
+            ? pad(Math.floor(x / 60)) + ':' + pad(x % 60) + ' · ' + phase
+            : new Date(x * 1000).toISOString().slice(11, 19);
+        one('.soak-marker').style.left = (100 * (x - axis.x) / axis.width) + '%';
         soak.querySelector('output').value = time;
         slider.setAttribute('aria-valuetext', time + ' elapsed');
         for (const { points, value } of series) {
-            const point = points.reduce((a, b) => Math.abs(a.x - seconds) <= Math.abs(b.x - seconds) ? a : b);
-            value.textContent = (12 - point.y / 1024).toFixed(2) + ' MiB';
+            if (minuteSamples) {
+                const point = points[x - slider.min];
+                const reading = soak.dataset.top - point.y;
+                value.textContent = (reading.toFixed(soak.dataset.places) + ' ' + soak.dataset.suffix).trim();
+            } else {
+                const point = points.reduce((a, b) => Math.abs(a.x - x) <= Math.abs(b.x - x) ? a : b);
+                value.textContent = (12 - point.y / 1024).toFixed(2) + ' MiB';
+            }
         }
     }
     slider.hidden = soak.querySelector('small span').hidden = false;
@@ -212,7 +224,7 @@ if (soak) {
     plot.addEventListener('pointermove', (event) => {
         if (event.pointerType !== 'mouse') return;
         const rect = plot.getBoundingClientRect();
-        slider.value = slider.max * (event.clientX - rect.left) / rect.width;
+        slider.value = axis.x + axis.width * (event.clientX - rect.left) / rect.width;
         inspect();
     });
     inspect();

@@ -63,6 +63,9 @@ Build downloadable binaries away from the web server. From the repository
 root, run `website/deploy/build-release.sh` with Docker, the pinned Rust
 toolchain and Python 3.11+. The builder verifies the PHP source digest and
 links PHP into Phrust. The package includes licenses and third-party notices.
+Run `bash tests/ci/verify-package.sh` before publishing. See the
+[CI instructions](../docs/development.md#github-actions-and-release-checks)
+for the isolated installer, rollback, browser and soak tests.
 Publish the version directory from `target/website-release/` under
 `/srv/phrust.dev/downloads/` before updating the version, binary hash suffix and pinned archive digest in
 `public/install.sh`. Keep published archives immutable. Check the CLI and
@@ -79,6 +82,19 @@ extension versions in a clean Linux environment with no PHP installed.
   Add the URL to `GUIDE_GROUPS` in `src/guides.php`.
   The same source generates the HTML, Markdown, full context, search index
   and sitemap.
+- `data/amphp.php` supplies the experimental RC2 guide. Its PHP and TOML
+  samples match `experiments/rc2/async/quote.php` and `quote.toml`. Run
+  `php website/export-amphp.php > docs/amphp.md` at the repository root
+  to refresh the book, then run the site checks and `check_quote.py`.
+  The development version and the published installer version are tracked
+  separately in `src/ui.php`. The guide links to `public/assets/rc2-amphp.csv`,
+  a standalone copy of `bench/results/2026-12-16-rc2-multi.csv`.
+- `data/modes.csv` is the published copy of
+  `bench/results/2026-12-16-rc2-modes.csv`. The [benchmark README](../experiments/rc2/async/README.md)
+  documents the two fixtures. `src/modes.php` groups the raw rates by route,
+  mode and slots. `data/modes.php` uses those medians for the article.
+  Run `php -r 'require "website/src/site.php"; echo markdown(guides()["/benchmarks/modes"]);' > docs/rc2-modes.md`
+  from the repository root to regenerate the book chapter.
 - `data/compare.php` and `data/about.php` provide the comparison and author
   pages. The comparison reads medians from the benchmark report and cites
   the FrankenPHP version used for each observation. The crash diagram
@@ -106,6 +122,19 @@ extension versions in a clean Linux environment with no PHP installed.
   Extract the ZIP and run `python3 analyse.py --final` in the extracted
   folder to regenerate the summary and samples. The smoke test compares
   the graph and both exports with the archived logs.
+- `data/emcube.json` contains two separate results. The `soak` object records
+  24 hours on the original revision. The `chromium` object records the
+  shorter three-host guest cart test on the patched build. Preserve the
+  `idle_timer_patch` flag on each result. The public exports include only
+  aggregate measurements. Keep the store, backups and private verification
+  bundle outside the website.
+- `data/emcube.csv` contains one row per minute for each of the two storefronts
+  and two APIs. The application reads the CSV once per worker on the first
+  visit to `/benchmarks/emcube`. Add `?measure=p95&hours=1#trace` to see the last
+  six bursts. The server renders every point. JavaScript adds a range slider
+  and a readout for the traffic phase. Rate uses the change in each storefront
+  counter divided by actual elapsed seconds. Memory, descriptors and worker
+  recycles cover a full process tree, including API workers on the process server.
 - `views/` contains page templates. The small browser script adds panel
   switching, a search dialog, copy buttons and a persistent theme. All pages,
   filters and search results are accessible through regular links and forms.
@@ -121,10 +150,16 @@ extension versions in a clean Linux environment with no PHP installed.
 | `/llms.txt` | Index of guides and data |
 | `/llms-full.txt` | Complete website guides and benchmark summary |
 | `/docs.md`, `/docs/workers.md`, `/testing.md`, `/agents.md` | Individual guides |
+| `/docs/amphp.md` | Experimental RC2 scheduler, executable example, cleanup and measurements |
 | `/benchmarks.md` | Method and medians |
+| `/benchmarks/modes.md` | RC2 request-cycle, process workers, in-process workers and experimental AMPHP |
+| `/benchmarks/modes.json`, `/benchmarks/modes.csv` | Per-route medians and 99 samples for Magento, Symfony and Laravel |
+| `/benchmarks/emcube.md` | 24-hour Magento soak and separate guest cart checks |
+| `/benchmarks/emcube.json`, `/benchmarks/emcube.csv` | Both test summaries and 5,760 workload samples from the soak |
 | `/benchmarks/soak.md` | Eight-hour worker and cache test, limits and reproduction steps |
 | `/benchmarks/soak.json`, `/benchmarks/soak.csv` | Per-run summaries and 1,917 samples from both servers |
 | `/compare.md` | Process models, PHP sessions, example worker and throughput |
+| `/activity.md`, `/activity.json` | GitHub comparison method and dated snapshot |
 | `/about.md` | Author, project history and links |
 | `/benchmarks.json`, `/benchmarks.csv` | All measured worker runs |
 | `/search.json?q=workers` | Search results |
@@ -169,3 +204,33 @@ NODE_PATH="$tools/node_modules" node website/tests/browser.cjs http://127.0.0.1:
 
 The browser tests cover framework and latency filters, history, keyboard
 search, copy actions, dark mode, mobile navigation and disabled JavaScript.
+
+## GitHub activity
+
+Open [Activity](http://127.0.0.1:8197/activity) for the two-year comparison.
+The default view covers 24 complete UTC months plus the month in progress.
+Use `/activity?view=both&range=shared&measure=commits` to start at the later
+first commit within that window. Choose `phrust`, `frankenphp` or `both`
+for the view, `shared`, `3m`, `6m`, `1y` or `2y` for the range and `commits`,
+`days`, `merged` or `releases` for the measure. Links and the monthly table
+work without JavaScript. The chart supports touch and keyboard inspection.
+
+The page and `/activity.md` use the same dated snapshot as `/activity.json`.
+Refresh the snapshot before a deployment with Python 3.11+ from the repo root.
+
+```bash
+python3 website/tools/refresh-activity.py
+```
+
+The collector reads both public repositories using the unauthenticated GitHub
+REST API. It pins the default branch revision while paging commits. Merges
+use the PR merge time across branches, releases use the publication time and
+active days count distinct UTC commit dates. Each daily map omits zeroes.
+Months before the first commit are unavailable. Stars, forks, issues, open PRs
+and language bytes are point-in-time values. GitHub releases may differ from
+versions distributed through this website.
+
+The collector replaces the JSON only after both repositories finish. A quota
+or network failure leaves the prior snapshot intact. Review the diff, restart
+the local preview and run the website tests before shipping the new data.
+Serving the site makes no GitHub API calls. Updates are manual.

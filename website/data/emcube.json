@@ -1,0 +1,185 @@
+{
+  "soak": {
+    "start": "2026-12-14T17:47:31+00:00",
+    "target": 86400,
+    "status": "passed",
+    "last_sample": "2026-12-15T17:47:31+00:00",
+    "sample_count": 1440,
+    "requests": 1145022,
+    "pools": {
+      "zts": 514078,
+      "graphql": 41029,
+      "pool": 548886,
+      "rest": 41029
+    },
+    "pages": {
+      "cms": 149931,
+      "graphql": 41029,
+      "home": 149934,
+      "rest": 41029,
+      "cart": 149931,
+      "product": 149932,
+      "category": 149933,
+      "missing": 149932,
+      "basket": 9600,
+      "search": 149931,
+      "form": 1920,
+      "add": 1920
+    },
+    "statuses": {
+      "200": 993170,
+      "404": 149932,
+      "302": 1920
+    },
+    "counters": {
+      "zts_boot_frontend": 515,
+      "zts_boot_graphql": 0,
+      "zts_boot_webapi_rest": 0,
+      "zts_recycle": 513,
+      "pool_boot_frontend": 550,
+      "pool_boot_graphql": 42,
+      "pool_boot_webapi_rest": 42,
+      "pool_recycle": 630
+    },
+    "latency": {
+      "zts": {
+        "count": 514078,
+        "max_ms": 1800,
+        "p50_ms": 139,
+        "p95_ms": 381,
+        "p99_ms": 555
+      },
+      "graphql": {
+        "count": 41029,
+        "max_ms": 1846,
+        "p50_ms": 56,
+        "p95_ms": 94,
+        "p99_ms": 225
+      },
+      "pool": {
+        "count": 548886,
+        "max_ms": 1756,
+        "p50_ms": 137,
+        "p95_ms": 381,
+        "p99_ms": 564
+      },
+      "rest": {
+        "count": 41029,
+        "max_ms": 1082,
+        "p50_ms": 43,
+        "p95_ms": 72,
+        "p99_ms": 136
+      }
+    },
+    "min_tmp_free_mib": 335,
+    "samples_not_ready": 0,
+    "zts": {
+      "peak_pss_kib": 453924,
+      "first_anon_kib": 315720,
+      "last_anon_kib": 287244,
+      "peak_anon_kib": 317268,
+      "max_fds": 30,
+      "hourly_median_anon_kib": [
+        282138.0,
+        283686.0,
+        283516.0,
+        284310.0,
+        285596.0,
+        284132.0,
+        284396.0,
+        284364.0,
+        284916.0,
+        284948.0,
+        284608.0,
+        286344.0,
+        286844.0,
+        285272.0,
+        286692.0,
+        285446.0,
+        287676.0,
+        284970.0,
+        284708.0,
+        285648.0,
+        286574.0,
+        284506.0,
+        284814.0,
+        285512.0
+      ]
+    },
+    "pool": {
+      "peak_pss_kib": 771329,
+      "first_anon_kib": 481549,
+      "last_anon_kib": 322154,
+      "peak_anon_kib": 481565,
+      "max_fds": 98,
+      "hourly_median_anon_kib": [
+        427923.0,
+        322526.0,
+        330547.0,
+        323326.0,
+        322876.0,
+        324731.5,
+        322290.0,
+        328779.0,
+        324717.0,
+        329289.0,
+        322614.0,
+        324869.5,
+        323246.0,
+        321130.0,
+        329525.0,
+        320990.0,
+        329477.0,
+        320766.0,
+        322880.0,
+        322772.0,
+        320646.0,
+        330650.0,
+        320624.0,
+        330902.0
+      ]
+    },
+    "revision": "6412ebe72d6be3c8f772f436bfd31731ddd5d033",
+    "php": "8.5.13 ZTS",
+    "worker_limit": 1000,
+    "idle_timer_patch": false
+  },
+  "chromium": {
+    "chromium": "159.0.8154.6",
+    "start": "2026-12-15T13:59:44.519Z",
+    "end": "2026-12-15T14:02:18.616Z",
+    "hosts": 3,
+    "remote_hosts": 3,
+    "profiles": 18,
+    "active_profiles": 12,
+    "rounds": 30,
+    "overlap_seconds": 100.6,
+    "worker_limit": 24,
+    "checks": {
+      "pool": {
+        "documents": 376,
+        "adds": 5,
+        "filled": 270,
+        "empty": 101,
+        "diagnostics": 783,
+        "badges": 371,
+        "recycles": 32
+      },
+      "zts": {
+        "documents": 371,
+        "adds": 4,
+        "filled": 270,
+        "empty": 97,
+        "diagnostics": 765,
+        "badges": 367,
+        "recycles": 31
+      }
+    },
+    "static": 3798,
+    "cross_tab": 24,
+    "clean_exit": true,
+    "idle_seconds": 65.4,
+    "passed": true,
+    "idle_timer_patch": true
+  }
+}

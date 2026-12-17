@@ -1,14 +1,23 @@
 <?php
 [$pageClass, $category] = match ($path) {
     '/about' => ['about-page', 'About me'],
+    '/benchmarks/modes' => ['modes-page', 'RC2 preview · 16 Dec 2026'],
     '/benchmarks/soak' => ['soak-page', 'RC1 stability · 14 Dec 2026'],
+    '/benchmarks/emcube' => ['soak-page emcube-page', 'RC1 stability · 14–15 Dec 2026'],
     default => ['compare-page', 'Runtime comparison'],
 };
 ?>
 <article class="wrap feature-page <?= $pageClass ?>">
   <div class="guide-tools">
     <div class="eyebrow"><?= $category ?></div>
-    <a class="md-link" href="<?= h($alternate) ?>"><?= icon('code',16) ?> Markdown</a>
+    <div class="guide-links">
+      <?php if ($path === '/benchmarks/modes'): ?>
+        <a class="md-link" href="/benchmarks/modes.csv" download><?= icon('download',16) ?> CSV</a>
+        <a class="md-link" href="/benchmarks/modes.json"><?= icon('code',16) ?> JSON</a>
+      <?php endif ?>
+      <?php if ($path === '/compare'): ?><a class="md-link" href="/activity"><?= icon('chart',16) ?> GitHub activity</a><?php endif ?>
+      <a class="md-link" href="<?= h($alternate) ?>"><?= icon('code',16) ?> Markdown</a>
+    </div>
   </div>
   <?php if ($path === '/about'): ?>
     <header class="author">
@@ -26,6 +35,14 @@
         <img src="/assets/crab.svg" width="68" height="48" alt="">
       </div>
     </header>
+  <?php elseif ($path === '/benchmarks/modes'): ?>
+    <h1><?= h($guide['title']) ?></h1>
+    <p class="lead"><?= h($guide['lead']) ?></p>
+    <?php require ROOT.'/views/modes-chart.php' ?>
+  <?php elseif ($path === '/benchmarks/emcube'): ?>
+    <h1><?= h($guide['title']) ?></h1>
+    <p class="lead"><?= h($guide['lead']) ?></p>
+    <?php require ROOT.'/views/emcube-chart.php' ?>
   <?php elseif ($path === '/benchmarks/soak'): ?>
     <h1><?= h($guide['title']) ?></h1>
     <p class="lead"><?= h($guide['lead']) ?></p>

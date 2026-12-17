@@ -20,12 +20,13 @@
       <h2>Benchmarks</h2>
       <?php require ROOT.'/views/frameworks.php' ?>
     </div>
-    <div class="bench-meta">PHP <?= h($report['php']) ?> <i></i> <?= $report['workers'] ?> workers <i></i> <?= $report['connections'] ?> connections</div>
+    <div class="bench-meta">RC1 · PHP <?= h($report['php']) ?> <i></i> <?= $report['workers'] ?> workers <i></i> <?= $report['connections'] ?> connections</div>
     <?php require ROOT.'/views/chart.php' ?>
     <div class="home-links">
       <?= plainLink('/benchmarks?framework='.$framework, 'Explore benchmarks') ?>
+      <?= plainLink('/benchmarks/modes', 'RC2 by mode') ?>
       <?= plainLink('#resources', 'Memory & CPU', 'down') ?>
-      <?= plainLink('/benchmarks/soak', '8-hour soak') ?>
+      <?= plainLink('/benchmarks/emcube', '24-hour soak') ?>
     </div>
   </div>
   <div class="quickstart">
@@ -39,7 +40,7 @@
     </div>
     <div id="start">
       <div data-example="install" <?= $setup==='install' ? '' : 'hidden' ?>>
-        <p>Linux x86-64 · glibc 2.35+ · PHP 8.5 included</p>
+        <p>Installer <?= INSTALL_VERSION ?> · Linux x86-64 · PHP 8.5</p>
         <?= snippet('Shell', INSTALL) ?>
       </div>
       <div data-example="cli" <?= $setup==='cli' ? '' : 'hidden' ?>>
@@ -68,7 +69,30 @@
       <article><?= icon('bolt',28) ?><h3>Workers</h3><p>Boot Symfony or Laravel once per worker. Use separate processes or run thread-safe PHP in the same process as Rust.</p><?= plainLink('/docs/workers','Write a worker') ?></article>
       <article><?= icon('chip',28) ?><h3>Fork per request</h3><p>Preload your code in a parent process. Each request gets a fresh child and its own copy of the preloaded state.</p><?= plainLink('/docs/modes#fork','Try warm boot') ?></article>
     </div>
+    <a class="amp-entry" href="/docs/amphp">
+      <?= icon('bolt',24) ?>
+      <div><h3>AMPHP <span class="experiment-label">Experimental</span></h3>
+        <p>Let one PHP worker handle another request while it waits for I/O. Try the two-request PHP example.</p></div>
+      <?= icon('arrow',22) ?>
+    </a>
   </div>
+</section>
+<?php
+$snapshot = activityReport();
+$phrust = $snapshot['projects']['phrust'];
+$commits = $phrust['daily']['commits'];
+?>
+<section class="wrap home-activity">
+  <div>
+    <div class="eyebrow">On GitHub · <?= (new DateTimeImmutable($snapshot['as_of']))->format('j M Y') ?></div>
+    <h2>Project activity</h2>
+    <?= plainLink('/activity','Compare with FrankenPHP') ?>
+  </div>
+  <dl>
+    <?php foreach (['Commits'=>array_sum($commits),'Active days'=>count($commits),'Merged PRs'=>array_sum($phrust['daily']['merged']),'Stars'=>$phrust['stars']] as $label=>$value): ?>
+      <div><dt><?= h($label) ?></dt><dd><?= number_format($value) ?></dd></div>
+    <?php endforeach ?>
+  </dl>
 </section>
 <section class="wrap next-steps">
   <a href="/testing"><?= icon('flask',27) ?><div><h3>Test your setup</h3><p>Check readiness, isolation and memory under load.</p></div><?= icon('arrow',23) ?></a>

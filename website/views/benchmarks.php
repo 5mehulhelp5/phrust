@@ -1,7 +1,8 @@
 <div class="wrap bench-page">
-  <div class="eyebrow">Performance report <i></i> <?= h($report['date']) ?></div>
+  <div class="eyebrow">RC1 performance <i></i> <?= h($report['date']) ?></div>
   <h1>Worker benchmarks</h1>
   <p class="lead">Phrust’s in-process workers served 4.1% more requests per second on Symfony and 3.1% more on Laravel than FrankenPHP workers. Each result is the median of five 10-second runs after warmup. The Laravel throughput ranges overlapped.</p>
+  <?= plainLink('/benchmarks/modes','RC2 · Magento with FPC off, plus Symfony and Laravel with AMPHP') ?>
   <div class="lab-grid">
     <section class="chart-card">
       <div class="section-top">
@@ -32,7 +33,9 @@
       </dl>
       <?= plainLink('#method','Read the methodology','down') ?>
       <?= plainLink('/compare','Compare worker isolation') ?>
+      <?= plainLink('/benchmarks/emcube','24-hour emCube soak test') ?>
       <?= plainLink('/benchmarks/soak','Eight-hour worker soak test') ?>
+      <?= plainLink('/docs/amphp#measurements','RC2 AMPHP results (experimental)') ?>
     </section>
   </div>
   <section class="rounds" id="rounds">

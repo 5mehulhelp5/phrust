@@ -526,6 +526,29 @@ fn serve(settings: Config) {
             })
     });
     if settings.pool.in_process {
+        #[cfg(feature = "amphp")]
+        if settings.pool.amphp {
+            let script = settings.php.worker.expect("validated AMPHP worker");
+            let options = phrust_fiber_lab::Options {
+                listen,
+                threads: children,
+                slots: settings.pool.amphp_concurrency.unwrap_or(1),
+                script,
+                ini: settings.php.ini,
+                timeout: std::time::Duration::from_secs(settings.server.request_timeout.into()),
+                grace: std::time::Duration::from_secs(settings.server.shutdown_grace),
+            };
+            tracing::warn!(
+                workers = options.threads,
+                slots = options.slots,
+                "experimental AMPHP driver, PHP globals are shared within a worker and sessions disabled"
+            );
+            if let Err(error) = phrust_fiber_lab::serve(options, runtime, site) {
+                eprintln!("AMPHP worker failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if let Err(error) = in_process::serve(&settings, runtime, site, handler, status_listener) {
             eprintln!("in-process server failed: {error}");
             std::process::exit(1);

@@ -1,5 +1,10 @@
 # Phrust vs FrankenPHP
 
+For RC2, see [Magento, Symfony and Laravel by mode](rc2-modes.md),
+the [native worker comparison](rc2-workers.md) and
+[experimental AMPHP results](rc2-multi.md). The AMPHP study uses different
+routes and includes a deliberate HTTP wait. Compare configurations within each study.
+
 **Phrust served 4.1% more requests per second on Symfony and 3.1% more on
 Laravel.** It used 12.7% and 10.5% fewer CPU cycles per request, respectively.
 The Laravel throughput ranges overlapped.

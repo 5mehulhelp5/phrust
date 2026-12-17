@@ -2,6 +2,9 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/ui.php';
+require_once __DIR__.'/activity.php';
+require_once __DIR__.'/emcube.php';
+require_once __DIR__.'/modes.php';
 require_once __DIR__.'/guides.php';
 
 // Label, unit, decimal places and chart caption. Keep the CSV keys stable.
@@ -133,6 +136,9 @@ function respond(): void
         case '/llms-full.txt':
             asText(agentIndex($guides, $path === '/llms-full.txt'));
             return;
+        case '/activity.json':
+            asText(file_get_contents(ROOT.'/data/activity.json'), 'application/json');
+            return;
         case '/benchmarks.json':
             asText(file_get_contents(ROOT.'/data/benchmarks.json'), 'application/json');
             return;
@@ -142,12 +148,26 @@ function respond(): void
         case '/benchmarks.md':
             asText(benchmarkMarkdown($report), 'text/markdown');
             return;
+        case '/benchmarks/modes.json':
+            asText(json_encode(modeReport(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 'application/json');
+            return;
+        case '/benchmarks/modes.csv':
+            header('Content-Disposition: attachment; filename="phrust-rc2-modes.csv"');
+            asText(file_get_contents(ROOT.'/data/modes.csv'), 'text/csv');
+            return;
         case '/benchmarks/soak.json':
             asText(file_get_contents(ROOT.'/data/soak.json'), 'application/json');
             return;
         case '/benchmarks/soak.csv':
             header('Content-Disposition: attachment; filename="phrust-zts-soak-2026-12-14.csv"');
             asText(file_get_contents(ROOT.'/data/soak.csv'), 'text/csv');
+            return;
+        case '/benchmarks/emcube.json':
+            asText(file_get_contents(ROOT.'/data/emcube.json'), 'application/json');
+            return;
+        case '/benchmarks/emcube.csv':
+            header('Content-Disposition: attachment; filename="phrust-emcube-24h.csv"');
+            asText(file_get_contents(ROOT.'/data/emcube.csv'), 'text/csv');
             return;
         case '/search.json':
             asText(json_encode(results($guides, $query), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 'application/json');
@@ -190,7 +210,11 @@ function respond(): void
                 $title = $guide['title'].' · Phrust';
                 $description = $guide['lead'];
                 $alternate = $path.'.md';
-                $view = in_array($path, ['/compare', '/about', '/benchmarks/soak'], true) ? 'feature' : 'guide';
+                $view = match ($path) {
+                    '/activity' => 'activity',
+                    '/compare', '/about', '/benchmarks/soak', '/benchmarks/emcube', '/benchmarks/modes' => 'feature',
+                    default => 'guide',
+                };
             } else {
                 http_response_code(404);
                 $title = 'Page not found · Phrust';

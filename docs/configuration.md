@@ -482,6 +482,83 @@ after 10,000 requests without restarting HTTP. Leave `requests_per_child`
 unset for unlimited use. After the HTTP drain the server allows one more
 second for PHP threads to finish shutdown before exiting with an error.
 
+### `amphp` and `amphp_concurrency` (RC2 experiment)
+
+Start with **[AMPHP (Experimental)](amphp.md)** for a runnable two-request
+example and the cleanup rules for shared framework services.
+
+`pool.amphp` defaults to `false`. This branch includes an optional driver
+for explicitly asynchronous PHP workers. Build with ZTS PHP and
+`cargo build --locked --release -p phrust --features amphp`. A regular
+build rejects an enabled AMPHP configuration before listening.
+
+The runnable example is `experiments/rc2/async/phrust.toml`. From the
+repository root in the ZTS build environment, install the example's PHP
+dependencies and start it.
+
+```sh
+composer install --working-dir=experiments/rc2/async --no-dev --no-plugins --no-scripts
+"${CARGO_TARGET_DIR:-target}/release/phrust" serve --config experiments/rc2/async/phrust.toml
+```
+
+```toml
+[server]
+listen = "127.0.0.1:8181"
+
+[php]
+handler = "experiments/rc2/async/demo.php"
+worker = "experiments/rc2/async/demo.php"
+
+[pool]
+mode = "worker"
+in_process = true
+request_format = "native"
+children = 1
+amphp = true
+amphp_concurrency = 20
+```
+
+Visit `http://127.0.0.1:8181/wait` for a 20 ms timer. The example reports
+the selected driver and slot count. Change only `amphp` to `false` and
+restart to try the regular worker. The cap can remain in the file. It
+defaults to 1 and must be an integer from 1 through 32. The cap alone
+never enables concurrency. A slot holds one request until its reply.
+
+With AMPHP enabled, `children` counts PHP worker threads and
+`amphp_concurrency` is the maximum number of active requests **per thread**.
+For example, the following pool allows 20 simultaneous requests across
+four PHP threads. It can replace the pool section above.
+
+```toml
+[pool]
+mode = "worker"
+in_process = true
+request_format = "native"
+children = 4
+amphp = true
+amphp_concurrency = 5
+```
+
+Each worker has its own application, event loop and client pools. Only
+one handler executes PHP at a time in each thread. Setting the cap to 20
+with four workers permits up to 80 active requests. In the example
+application this could also open up to 80 SQL and 80 HTTP connections.
+Check upstream capacity first. See the [multi-worker measurements](rc2-multi.md).
+
+This driver requires a loopback listener and in-process ZTS workers
+using native input. All standard in-process restrictions apply. The
+experiment also rejects worker recycling, the status listener, shared
+store configuration, a custom INI file and overrides of `disable_functions`.
+The driver disables PHP session startup and common header and cookie
+functions. It has a 64 KiB body and response limit and sends JSON only.
+
+The worker script must implement the asynchronous loop, for example
+with the supplied AmpScheduler. Turning the option on cannot convert
+ordinary PHP workers or blocking PDO calls. Handlers on the same thread
+share globals and application services. Extension state can also be shared.
+See the [Symfony and Laravel measurements](rc2-kernels.md) for a stateless
+pattern and its limits. Use this branch only for local testing.
+
 ### `direct`
 
 Boolean, default off, worker mode only. Each child binds the listening address

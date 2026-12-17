@@ -1,0 +1,131 @@
+.activity-page {--other:#4174bc;max-width:1080px;padding:58px 0 95px;font-variant-numeric:tabular-nums}
+[data-theme=dark] .activity-page {--other:#81b1ff}
+.activity-page .phrust {--series:var(--accent)}
+.activity-page .frankenphp {--series:var(--other)}
+.sr-activity,.month-value {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.activity-header,.activity-key,.activity-controls,.repo-release {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.activity-header {align-items:end;margin-bottom:32px}
+.activity-header h1 {margin-top:10px;font-size:clamp(50px,5.4vw,78px);font-weight:655;letter-spacing:-.06em}
+.activity-header em {font:italic 1.08em/1 Georgia,serif;color:var(--link);letter-spacing:-.06em}
+.snapshot,.activity-key>div,.activity-key>span {font:12px/1.5 var(--mono);color:var(--muted)}
+.snapshot {padding-bottom:6px}
+.snapshot .guide-links {justify-content:end;margin-top:12px;font-family:var(--display)}
+.activity-controls {margin-bottom:16px}
+.swatch {height:9px;width:9px;display:inline-block;background:var(--series);border-radius:2px;flex-shrink:0}
+.activity-controls .switch a {padding:6px 14px}
+.history-panel,.repo-summary {border:1px solid var(--line);border-radius:14px;background:var(--paper);box-shadow:0 12px 30px -20px #34190426,0 1px 3px #24160506}
+.history-panel {--pad:clamp(16px,2.1vw,30px)}
+.activity-metrics {display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line)}
+.activity-metrics a {padding:18px var(--pad) 14px;position:relative;display:grid;gap:3px}
+.activity-metrics a:first-child {border-top-left-radius:13px}
+.activity-metrics a:last-child {border-top-right-radius:13px}
+.activity-metrics a+a {border-left:1px solid var(--line)}
+.activity-metrics a:is(:hover,[aria-current]) {background:color-mix(in srgb,var(--accent) 5%,var(--paper))}
+.activity-metrics a[aria-current] {box-shadow:inset 0 -3px var(--accent)}
+.activity-metrics a>span {font-size:14px;font-weight:550;color:var(--body)}
+.activity-metrics strong,.activity-metrics strong>span,.history-detail,.history-detail span,.repo-summary h3 a {display:flex;align-items:center}
+.activity-metrics strong {gap:clamp(12px,1.5vw,25px);font:590 clamp(22px,2vw,29px)/1.44 var(--mono);letter-spacing:-.06em}
+.activity-metrics strong>span,.history-detail span {gap:7px}
+.history-content {padding:24px var(--pad) 16px}
+.history-content h2 {font-size:21px;letter-spacing:-.035em}
+.history-plot {margin:30px 0 42px 36px;height:clamp(185px,16vw,238px);position:relative;isolation:isolate}
+.history-grid {position:absolute;left:0;right:0;border-bottom:1px dashed var(--line)}
+.history-grid:first-child {border-bottom-style:solid}
+.history-grid span,.month-label {color:var(--muted);font:11px/1.25 var(--mono);position:absolute}
+.history-grid span {right:calc(100% + 10px);transform:translateY(-50%)}
+.history-columns,.history-column {display:flex;align-items:end;height:100%;position:relative}
+.history-column {flex:1;justify-content:center;gap:5%;min-width:0}
+.month-label {display:none;top:calc(100% + 10px);white-space:nowrap}
+.history-column.tick .month-label {display:block}
+.history-column:last-child .month-label {right:0}
+.month-bar {border-radius:3px 3px 0 0;background:var(--series);width:36%;max-width:48px}
+.month-bar:only-of-type {width:62%}
+.month-bar.zero {min-height:2px}
+.history-column.selected {background:var(--soft);box-shadow:inset 0 -1px var(--ink)}
+.history-column.selected .month-label {font-weight:650;color:var(--ink)}
+#inspect-month {position:absolute;inset:0;width:100%;margin:0;cursor:crosshair;height:100%;appearance:none;opacity:0}
+.history-plot:focus-within {outline:2px solid var(--accent);outline-offset:3px}
+.history-empty {position:absolute;top:40%;left:0;width:100%;text-align:center;font-size:14px}
+.history-detail {border:1px solid var(--line);background:var(--bg);border-radius:7px;gap:24px;font-size:14px;padding:10px 15px}
+.history-detail output,.history-detail b {font:600 14px/1.25 var(--mono)}
+.history-detail output {border-right:1px solid var(--line);padding-right:22px}
+.history-notes {display:flex;justify-content:space-between;gap:5px 16px;margin-top:12px;font-size:13px;color:var(--body);flex-wrap:wrap}
+.month-table {border-top:1px solid var(--line);padding:11px var(--pad);font-size:14px}
+.month-table summary {display:flex;align-items:center;justify-content:space-between;font-weight:550;cursor:pointer}
+.month-table[open] svg {transform:rotate(180deg)}
+.month-table table {width:100%;font:13px var(--mono);border-collapse:collapse;margin:15px 0}
+.month-table :is(td,th) {text-align:right;padding:8px 0;border-top:1px solid var(--line)}
+.month-table tr :first-child {text-align:left}
+.repository-section,.activity-method {margin-top:54px}
+.repository-section .activity-key {margin:10px 0 22px}
+.repositories {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:22px}
+.repo-summary {padding:25px;box-shadow:var(--shadow);min-width:0}
+.repo-summary h3 a {gap:10px;font-size:21px}
+.repo-summary h3 svg {margin-left:auto;color:var(--muted)}
+.repo-summary a:hover,.repo-summary a:hover b {color:var(--link)}
+.repo-stats {display:grid;grid-template-columns:repeat(4,1fr);gap:10px;color:var(--muted);font-size:13px;margin:22px 0}
+.repo-stats b {display:block;font:585 22px/1.45 var(--mono);letter-spacing:-.055em;color:var(--ink)}
+.repo-languages {display:flex;flex-wrap:wrap;gap:8px 14px;font:12px/1.5 var(--mono);color:var(--body)}
+.repo-languages div {display:flex;width:100%;gap:2px;border-radius:4px;overflow:hidden;background:var(--paper)}
+.repo-languages i {height:8px;background:var(--dim)}
+.repo-languages :is(i,span):first-of-type {--part:var(--series)}
+.repo-languages :is(i,span):nth-of-type(2) {--part:#239c87}
+.repo-languages :is(i,span):nth-of-type(3) {--part:#9073c8}
+.repo-languages i,.repo-languages span:before {background:var(--part,var(--dim))}
+.repo-languages span:before {content:"";display:inline-block;height:7px;width:7px;border-radius:50%;margin-right:5px}
+.repo-release {margin:24px 0 20px;font-size:13px;border-block:1px solid var(--line);padding:14px 0;color:var(--body);flex-wrap:wrap}
+.repo-release b {font:500 12px/1.4 var(--mono);color:var(--ink)}
+.repo-summary h4 {font-size:14px;letter-spacing:0;font-weight:600;margin-bottom:10px}
+.recent-commit {display:grid;grid-template-columns:auto 1fr auto;align-items:baseline;gap:12px;font-size:14px;padding:7px 0}
+.recent-commit code,.recent-commit time {font:12px var(--mono);color:var(--muted)}
+.recent-commit code {color:var(--link)}
+.recent-commit span {overflow-wrap:anywhere;line-height:1.4}
+.activity-method {max-width:740px}
+.activity-method h2 {margin-top:10px}
+.activity-method p,.activity-method .guide-links {margin-top:16px}
+@media (max-width:760px) {
+  .activity-page {padding:32px 0 60px}
+  .activity-header {display:block;margin-bottom:20px}
+  .snapshot {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:15px}
+  .snapshot .guide-links {margin-top:0}
+  .activity-controls .switch a {padding:5px 9px}
+  .activity-metrics a {padding:14px 12px}
+  .activity-metrics strong {font-size:19px}
+  .history-column.tick:not(.major) .month-label {display:none}
+  .history-column:last-child .month-label {display:block}
+}
+@media (max-width:620px) {
+  .activity-controls {flex-direction:column;align-items:stretch;gap:8px}
+  .activity-controls .switch a {flex:1 0 auto;padding:5px 4px;font-size:12px}
+  .activity-metrics {grid-template-columns:1fr 1fr}
+  .activity-metrics a {padding:10px 15px}
+  .activity-metrics a:nth-child(3) {border-left:0}
+  .activity-metrics a:nth-child(n+3) {border-top:1px solid var(--line);border-radius:0}
+  .activity-metrics strong {font-size:21px}
+  .activity-metrics a>span {font-size:13px}
+  .activity-key {display:block}
+  .activity-key>div,.activity-key>span {font-size:11px;margin-top:5px}
+  .history-plot {margin-left:24px;height:168px}
+  .history-grid span,.month-label {font-size:10px}
+  .month-bar {border-radius:1.5px 1.5px 0 0}
+  .history-column:first-child .month-label {left:-9px}
+  .history-detail {gap:7px 14px;flex-wrap:wrap;font-size:12px;padding:10px 12px}
+  .history-detail output {width:100%;border:0}
+  .history-detail output,.history-detail b {font-size:13px}
+  .history-notes {font-size:12px}
+  .repo-summary {padding:18px 15px}
+  .repo-stats {font-size:12px;gap:5px}
+  .repo-stats b {font-size:18px}
+  .recent-commit {gap:8px}
+  .recent-commit time {display:none}
+  .recent-commit {grid-template-columns:auto 1fr}
+}
+.history-marker {position:absolute;top:-23px;left:-4px;transform:translateX(-100%);white-space:nowrap;color:var(--link);font:500 11px/1.3 var(--mono)}
+.history-marker:after {content:"";position:absolute;right:-4px;top:3px;height:calc(clamp(185px,16vw,238px) + 20px);border-right:1px dashed var(--accent)}
+.history-plot:has(.history-marker) {margin-top:42px}
+.history-columns:not(:has(.frankenphp)) .before-phrust {background:repeating-linear-gradient(130deg,transparent 0 5px,var(--soft) 5px 7px)}
+@media(max-width:620px) {
+  .history-marker:after {height:188px}
+  .history-marker {font-size:10px}
+  .history-column:nth-child(3):nth-last-child(2) .month-label {display:none}
+}

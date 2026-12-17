@@ -8,7 +8,11 @@ license.workspace = true
 name = "phrust"
 path = "src/main.rs"
 
+[features]
+amphp = ["dep:phrust-fiber-lab"]
+
 [dependencies]
+phrust-fiber-lab = { path = "../../experiments/rc2", optional = true }
 phrust-store = { path = "../phrust-store" }
 phrust-php = { path = "../phrust-php" }
 phrust-master = { path = "../phrust-master" }

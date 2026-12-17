@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+#[cfg(feature = "queue-notifications")]
+use std::{io::Write, os::unix::net::UnixStream, sync::OnceLock};
 
 use phrust_proto::PhpRequest;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
@@ -26,6 +28,8 @@ struct Job {
 struct State {
     jobs: VecDeque<Job>,
     closed: bool,
+    #[cfg(feature = "queue-notifications")]
+    parked: VecDeque<Arc<UnixStream>>,
 }
 
 #[derive(Debug, Default)]
@@ -35,12 +39,25 @@ struct Queue {
 }
 
 impl Queue {
+    // The byte is a hint, never a request. A full nonblocking stream already
+    // has an unread wakeup. Always check the queue itself after draining it.
+    #[cfg(feature = "queue-notifications")]
+    fn signal_reader(mut writer: &UnixStream) {
+        let _ = writer.write_all(&[1]);
+    }
+
     fn close(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         let abandoned = std::mem::take(&mut state.jobs);
+        #[cfg(feature = "queue-notifications")]
+        let parked = std::mem::take(&mut state.parked);
         drop(state);
         self.ready.notify_all();
+        #[cfg(feature = "queue-notifications")]
+        for writer in parked {
+            Self::signal_reader(&writer);
+        }
         drop(abandoned);
     }
 
@@ -50,8 +67,14 @@ impl Queue {
             return Err(PoolError::Busy);
         }
         state.jobs.push_back(job);
+        #[cfg(feature = "queue-notifications")]
+        let wake = state.parked.pop_front();
         drop(state);
         self.ready.notify_one();
+        #[cfg(feature = "queue-notifications")]
+        if let Some(writer) = wake {
+            Self::signal_reader(&writer);
+        }
         Ok(())
     }
 }
@@ -128,7 +151,11 @@ impl LocalWorkers {
     /// Called only once the PHP script has reached its request loop.
     pub fn register(&self) -> LocalWorker {
         self.0.live.fetch_add(1, Ordering::Relaxed);
-        LocalWorker(self.0.clone())
+        LocalWorker {
+            workers: self.0.clone(),
+            #[cfg(feature = "queue-notifications")]
+            notify: OnceLock::new(),
+        }
     }
 
     /// The HTTP runtime has stopped and no more work will arrive.
@@ -138,37 +165,105 @@ impl LocalWorkers {
 }
 
 /// Registration lasts until the worker script exits or fails.
-pub struct LocalWorker(Arc<Workers>);
+pub struct LocalWorker {
+    workers: Arc<Workers>,
+    #[cfg(feature = "queue-notifications")]
+    notify: OnceLock<Arc<UnixStream>>,
+}
 
 impl Drop for LocalWorker {
     fn drop(&mut self) {
-        self.0.live.fetch_sub(1, Ordering::Relaxed);
+        #[cfg(feature = "queue-notifications")]
+        if let Some(writer) = self.notify.get() {
+            self.workers
+                .queue
+                .state
+                .lock()
+                .unwrap()
+                .parked
+                .retain(|w| !Arc::ptr_eq(w, writer));
+        }
+        self.workers.live.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
 impl LocalWorker {
+    /// Each event loop owns one stream. Exhausting a nonblocking poll arms
+    /// that stream once. Admission wakes the oldest waiting loop. A full
+    /// worker polls again when a reply completes, without needing a signal.
+    #[cfg(feature = "queue-notifications")]
+    pub fn notification_stream(&self) -> std::io::Result<UnixStream> {
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        writer.set_nonblocking(true)?;
+        let writer = Arc::new(writer);
+        let mut state = self.workers.queue.state.lock().unwrap();
+        self.notify.set(writer.clone()).map_err(|_| {
+            std::io::Error::other("this worker already has a queue notification stream")
+        })?;
+        if state.closed || !state.jobs.is_empty() {
+            Queue::signal_reader(&writer);
+        } else {
+            state.parked.push_back(writer);
+        }
+        Ok(reader)
+    }
+
     /// Called on the dedicated PHP thread after finishing the previous reply.
     pub fn receive(&self) -> Option<(PhpRequest, LocalReply)> {
-        let queue = &self.0.queue;
+        self.receive_until(None)
+    }
+
+    /// Wait at most this long for another job. This lets a cooperative
+    /// scheduler service suspended work even if no more HTTP traffic arrives.
+    /// A zero timeout tries the queue once. None also covers closure and
+    /// exhausted capacity. The caller can distinguish closure via LocalWorkers.
+    /// Timeouts outside the clock's range return None immediately.
+    pub fn receive_timeout(&self, timeout: Duration) -> Option<(PhpRequest, LocalReply)> {
+        let deadline = std::time::Instant::now().checked_add(timeout)?;
+        self.receive_until(Some(deadline))
+    }
+
+    fn receive_until(&self, until: Option<std::time::Instant>) -> Option<(PhpRequest, LocalReply)> {
+        let queue = &self.workers.queue;
         let mut state = queue.state.lock().unwrap();
+        // A completing Fiber can poll before its notification arrives.
+        // Remove a previous subscription before it claims work. Both this
+        // and parking an empty worker are atomic with enqueue and closure.
+        #[cfg(feature = "queue-notifications")]
+        if let Some(writer) = self.notify.get() {
+            state.parked.retain(|w| !Arc::ptr_eq(w, writer));
+        }
         loop {
-            state = queue
-                .ready
-                .wait_while(state, |s| s.jobs.is_empty() && !s.closed)
-                .unwrap();
+            while state.jobs.is_empty() && !state.closed {
+                state = match until {
+                    None => queue.ready.wait(state).unwrap(),
+                    Some(end) => {
+                        let Some(remaining) = end.checked_duration_since(std::time::Instant::now())
+                        else {
+                            #[cfg(feature = "queue-notifications")]
+                            if let Some(writer) = self.notify.get() {
+                                state.parked.push_back(writer.clone());
+                            }
+                            return None;
+                        };
+                        queue.ready.wait_timeout(state, remaining).unwrap().0
+                    }
+                };
+            }
             if state.closed {
                 return None;
             }
             // Dequeue and commit under the same lock as forced shutdown.
-            // Each configured thread finishes its previous reply first, so
-            // it always has a permit. An excess caller cannot consume a job.
-            let permit = self.0.permits.clone().try_acquire_owned().ok()?;
+            // Each outstanding reply owns a permit, including any suspended
+            // work in a cooperative scheduler. Never consume a job without one.
+            let permit = self.workers.permits.clone().try_acquire_owned().ok()?;
             let job = state.jobs.pop_front()?;
             let now = Instant::now();
             if now >= job.deadline || job.started.send(now).is_err() {
                 continue;
             }
-            self.0.dispatched.fetch_add(1, Ordering::Relaxed);
+            self.workers.dispatched.fetch_add(1, Ordering::Relaxed);
             return Some((
                 job.request,
                 LocalReply {

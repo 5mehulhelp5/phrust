@@ -157,6 +157,11 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// The output budget must fit in Tokio's semaphore as well as usize.
+    pub fn supports_concurrency(concurrency: usize) -> bool {
+        concurrency > 0 && concurrency <= Semaphore::MAX_PERMITS / MAX_OUTPUT - 4
+    }
+
     /// Creates a pool bounded to `concurrency` in-flight requests.
     ///
     /// The bound should match the zygote's child count: a child serves exactly
@@ -480,6 +485,113 @@ mod tests {
             _ = &mut future => panic!("dispatch finished before pickup"),
             _ = std::future::ready(()) => {}
         }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "queue-notifications")]
+    async fn queue_stream_signals_existing_work_new_work_and_shutdown() {
+        use std::io::{ErrorKind, Read};
+        let (pool, workers) = Pool::in_process(1, Duration::from_secs(5));
+        let worker = workers.register();
+        let mut job = Box::pin(pool.dispatch(request()));
+        pending(job.as_mut()).await;
+        let mut stream = worker.notification_stream().unwrap();
+        assert!(worker.notification_stream().is_err());
+        let mut buf = [0; 8];
+        assert_eq!(stream.read(&mut buf).unwrap(), 1);
+        assert_eq!(
+            stream.read(&mut buf).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        worker.receive().unwrap().1.respond(200, vec![], vec![]);
+        job.await.unwrap();
+        assert!(worker.receive_timeout(Duration::ZERO).is_none());
+        let mut later = Box::pin(pool.dispatch(request()));
+        pending(later.as_mut()).await;
+        assert_eq!(stream.read(&mut buf).unwrap(), 1);
+        drop(later);
+        assert!(worker.receive_timeout(Duration::ZERO).is_none());
+        pool.cancel_queued();
+        assert_eq!(stream.read(&mut buf).unwrap(), 1);
+        assert!(workers.is_closed());
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "queue-notifications")]
+    async fn notify_one_available_loop_per_job_and_all_parked_loops_on_close() {
+        use std::io::{ErrorKind, Read};
+        let (pool, workers) = Pool::in_process(2, Duration::from_secs(5));
+        let a = workers.register();
+        let b = workers.register();
+        let mut sa = a.notification_stream().unwrap();
+        let mut sb = b.notification_stream().unwrap();
+        let mut buf = [0; 8];
+        let mut first = Box::pin(pool.dispatch(request()));
+        pending(first.as_mut()).await;
+        assert_eq!(sa.read(&mut buf).unwrap(), 1);
+        assert_eq!(sb.read(&mut buf).unwrap_err().kind(), ErrorKind::WouldBlock);
+        let (_, held) = a.receive_timeout(Duration::ZERO).unwrap();
+        let mut next = Box::pin(pool.dispatch(request()));
+        pending(next.as_mut()).await;
+        assert_eq!(sb.read(&mut buf).unwrap(), 1);
+        b.receive_timeout(Duration::ZERO)
+            .unwrap()
+            .1
+            .respond(200, vec![], vec![]);
+        next.await.unwrap();
+        held.respond(200, vec![], vec![]);
+        first.await.unwrap();
+        for w in [&a, &b, &a] {
+            assert!(w.receive_timeout(Duration::ZERO).is_none());
+        }
+        pool.cancel_queued();
+        assert_eq!(sa.read(&mut buf).unwrap(), 1);
+        assert_eq!(sb.read(&mut buf).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_local_worker_can_complete_bounded_requests_out_of_order() {
+        let (pool, workers) = Pool::in_process(2, Duration::from_secs(5));
+        let worker = workers.register();
+        let capacity = pool.outputs.available_permits();
+        let poll = || worker.receive_timeout(Duration::ZERO);
+        assert!(poll().is_none());
+        let start = std::time::Instant::now();
+        let timeout = Duration::from_millis(2);
+        assert!(worker.receive_timeout(timeout).is_none());
+        assert!(start.elapsed() >= timeout);
+        assert!(!workers.is_closed());
+        assert!(worker.receive_timeout(Duration::MAX).is_none());
+
+        let mut jobs = ["/slow", "/fast", "/next"].map(|path| {
+            Box::pin(pool.dispatch(PhpRequest {
+                uri: path.to_owned(),
+                ..request()
+            }))
+        });
+        for job in &mut jobs {
+            pending(job.as_mut()).await;
+        }
+        let [mut slow, fast, next] = jobs;
+        let (a, first) = poll().unwrap();
+        let (b, second) = poll().unwrap();
+        assert_eq!(pool.busy(), 2);
+        assert!(poll().is_none());
+        assert_eq!(pool.dispatched(), 2);
+        second.respond(200, vec![], b.uri.into_bytes());
+        assert_eq!(fast.await.unwrap().body, b"/fast");
+        pending(slow.as_mut()).await;
+        let (c, third) = poll().unwrap();
+        third.respond(200, vec![], c.uri.into_bytes());
+        assert_eq!(next.await.unwrap().body, b"/next");
+        assert_eq!(pool.busy(), 1);
+        first.respond(200, vec![], a.uri.into_bytes());
+        assert_eq!(slow.await.unwrap().body, b"/slow");
+        assert_eq!(pool.busy(), 0);
+        assert_eq!(pool.outputs.available_permits(), capacity);
+        pool.cancel_queued();
+        assert!(poll().is_none());
+        assert!(workers.is_closed());
     }
 
     #[tokio::test]

@@ -1,0 +1,70 @@
+.modes-page .guide-tools {gap:12px;flex-wrap:wrap}
+.modes-page .guide-links {display:flex;gap:18px}
+.mode-lab {margin-top:32px;border:1px solid var(--line);border-radius:16px;background:var(--paper);box-shadow:var(--shadow);--gutter:clamp(18px,3vw,34px)}
+.mode-switch {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;padding:18px var(--gutter);border-bottom:1px solid var(--line)}
+.mode-switch nav {display:flex;align-items:center;gap:3px}
+.mode-switch a {font-size:15px;line-height:1.55;font-weight:595;color:var(--body);padding:7px 14px;border-radius:8px}
+.mode-switch a:hover {color:var(--link)}
+.mode-switch nav:first-child a[aria-current] {background:var(--ink);color:var(--paper)}
+.mode-switch nav:last-child {padding:4px;background:var(--soft);border-radius:11px}
+.mode-switch nav:last-child a {font-size:14px;padding:5px 12px}
+.mode-switch nav:last-child a[aria-current] {background:var(--paper);box-shadow:0 1px 3px #0001;color:var(--link)}
+.mode-plot {padding:26px var(--gutter) 22px}
+.mode-title {display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.mode-title h2 {font-size:clamp(22px,2.4vw,30px)}
+.mode-title span {font:550 12px/1.6 var(--mono);letter-spacing:-.03em;color:var(--link);background:color-mix(in srgb,var(--accent) 10%,var(--paper));border-radius:5px;padding:4px 9px}
+.mode-plot p {font-size:15px;line-height:1.6;margin-top:8px}
+.mode-row {display:grid;grid-template-columns:158px minmax(0,1fr) 110px 72px;gap:20px;align-items:center;min-height:51px;font-size:16px;font-weight:570;letter-spacing:-.015em}
+.mode-row>:nth-child(n+3) {text-align:right;font-family:var(--mono)}
+.mode-row strong {font-weight:620;font-size:18px;letter-spacing:-.045em}
+.mode-row span:last-child {font-size:14px;color:var(--body)}
+.mode-scale {margin-top:24px;min-height:30px;font:510 12px var(--mono);color:var(--muted)}
+.mode-scale span:last-child {font-size:inherit;color:inherit}
+.mode-track {background:var(--soft);border-radius:4px}
+.mode-track div {height:16px;border-radius:inherit;background:#35847f}
+.mode-row[data-mode=request-cycle] .mode-track div {background:var(--dim)}
+.mode-high .mode-track div {background:var(--accent)}
+.mode-high strong {color:var(--link)}
+.mode-plot .mode-note {margin-top:18px;padding-top:18px;border-top:1px dashed var(--line)}
+.mode-note a {display:inline-block;color:var(--link);font-weight:570;margin-left:4px}
+.mode-note a:hover {text-decoration:underline}
+.mode-samples {border-top:1px solid var(--line);padding:0 var(--gutter);font-size:14px}
+.mode-samples summary {cursor:pointer;padding:15px 0;font-weight:575}
+.mode-samples summary span {font:13px var(--mono);color:var(--muted);margin-left:6px}
+.mode-samples table {text-align:right;padding-bottom:18px}
+.mode-samples tr>* {padding:8px 0 8px 6px;border-top:1px solid var(--line)}
+.mode-samples th {font-size:14px;font-weight:575}
+.mode-samples th:first-child {text-align:left;padding-left:0}
+.mode-samples td {font:14px var(--mono)}
+.modes-page .comparison-table thead th:nth-child(2) {color:inherit}
+@media(min-width:621px) {
+  .modes-page .comparison-table th:first-child {width:33%}
+  .modes-page .comparison-table tr>:nth-child(n+2) {text-align:right}
+  .modes-page .comparison-table td {font:15px var(--mono)}
+}
+@media(max-width:780px) {
+  .mode-row {grid-template-columns:1fr auto 64px;gap:6px 12px;min-height:auto;margin-top:18px;font-size:15px}
+  .mode-row strong {font-size:16px}
+  .mode-row span:last-child {font-size:13px}
+  .mode-track {grid-area:2/1/3/-1}
+  .mode-track div {height:10px}
+  .mode-scale {margin:24px 0 -7px;font-size:12px}
+  .mode-scale span:nth-child(2) {display:none}
+  .mode-switch nav {width:100%;justify-content:space-between}
+  .mode-switch nav a,.mode-switch nav:last-child a {flex:1;text-align:center;padding:7px 3px;font-size:14px}
+}
+@media(max-width:480px) {
+  .mode-lab {--gutter:14px;margin-top:22px}
+  .mode-switch {gap:10px;padding-block:12px}
+  .mode-plot {padding-block:20px}
+  .mode-plot p {font-size:14px}
+  .mode-plot .mode-title+p {font-size:13px;text-wrap:balance}
+  .mode-samples {overflow-x:auto}
+  .mode-samples td,.mode-samples th {font-size:clamp(10px,3vw,13px)}
+  .mode-row:not(.mode-scale) {font-size:14px;gap:5px}
+  .mode-row {grid-template-columns:1fr auto 55px}
+  .mode-scale {font-size:11px}
+  .mode-row strong {font-size:15px}
+  .mode-title span {font-size:11px}
+  .mode-note a {margin:5px 0 0}
+}

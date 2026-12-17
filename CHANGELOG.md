@@ -1,7 +1,12 @@
 # Changelog
 
-## 1.0.0-rc2 (unreleased)
+## 1.0.0 (unreleased)
 
+- Verify the packaged Linux binary in CI with HTTPS installer, rollback,
+  Chromium, PHP lifecycle and scheduled cache tests. The installer remains
+  on the published release until the new archive is available.
+- Add the experimental AMPHP scheduler for stateless handlers. Source builds
+  can enable it explicitly with `--features amphp`. It is off by default.
 - Select CGI or native worker callbacks with `pool.request_format`,
   per-route overrides or `--request-format`. CGI remains the default.
 - Add a scoped `Phrust\Request`, an optional [PSR-7 bridge](php/psr7/README.md)

@@ -5,13 +5,17 @@ service. It is the only one of phrust's three models that does not rebuild your
 application on every request — and therefore the only one that can be faster
 than php-fpm rather than equal to it.
 
-Phrust resets PHP session state for every request. See
+Regular workers reset PHP session state for every request. See
 [shared cache and sessions](shared-store.md) for the optional Rust store,
 lock behavior and framework integration.
 
 RC2 adds an optional [native request object](native-request.md). By default
 the callback still uses the CGI contract below. Existing Laravel workers
 should also adopt the [session reset](running-laravel.md#the-worker-script).
+
+**[AMPHP (Experimental)](amphp.md)** uses a separate RC2 scheduler and
+disables sessions. The example shows where handlers can pause and how to
+keep each request's state separate. The following contract describes regular workers.
 
 ## The contract
 

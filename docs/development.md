@@ -167,7 +167,11 @@ experiment separate from the in-process comparison.
   real 66-85% gap into a published 5%. If a benchmark's numbers stop responding
   to the variable you are changing, you are measuring the instrument.
 
-## RC2 worker input checks
+## Worker input checks
+
+The [experimental AMPHP driver](amphp.md) has its own compile-time
+feature and tests for overlapping requests. The checks below cover
+regular workers.
 
 After installing the disposable applications with `bash tests/setup-apps.sh`,
 run these checks in the ZTS development image.
@@ -181,5 +185,55 @@ done
 For NTS use `target/release/phrust --process-only`. The configuration and
 native lifetime checks need only the binary. The PSR-7 tests need
 `composer install --working-dir=php/psr7 --no-dev`. The framework check
-requires the RC2 worker scripts and fixture routes in both applications.
+requires the matching worker scripts and fixture routes in both applications.
 It interleaves two users and an anonymous visitor on one reused worker.
+
+## GitHub Actions and release checks
+
+The [CI workflow](https://github.com/jakwinkler/phrust/actions/workflows/ci.yml)
+runs for pull requests, merge queues, pushes to `main` and `release/**`,
+version tags, manual dispatches and a weekly schedule on Monday at 03:17 UTC.
+It has read-only repository access. It never tags, publishes or deploys.
+
+- **Test suite** builds the source archive, runs formatting, Clippy, Rust tests,
+  PHP lifecycle and framework checks, then tests PHP ZTS and both store modes.
+  The two Magento tests need an isolated installation, MariaDB and OpenSearch.
+  Run those separately using [the application guide](testing-real-applications.md).
+- **Docs build** renders the book with mdBook 0.5.4.
+- **Linux package and rollback** builds the Linux x86-64 archive and checks
+  the executable, version, checksum and license files. It exercises a temporary
+  installer on loopback HTTPS as root and UID 10001 in separate Debian containers.
+  It also checks a bad digest, an existing file, repeat installation, PHP startup,
+  HEAD followed by GET, and shutdown. It verifies LMDB continuity through
+  RC1 → candidate → RC1 with a disposable database. It runs HTTP and Chromium
+  tests against the extracted binary and keeps the archive and checksum for 14 days.
+
+A version tag must match the Cargo workspace version, with an optional leading
+`v`. The weekly run, version tags and manual runs with **extended** enabled
+exercise two five-minute workloads, recycling every 5,000 requests per worker
+and then running with recycling disabled. Each workload checks eight independent
+sessions, cache counters, evictions, memory, descriptors, readiness and shutdown.
+JSON Lines samples are retained for 14 days. The routine ZTS job keeps its two
+20-second checks.
+
+To repeat the packaging checks on a clean Linux x86-64 checkout with Docker,
+the pinned Rust toolchain, Node.js, Python 3.11+ and Chromium dependencies, run
+
+```bash
+bash website/deploy/build-release.sh
+bash tests/ci/verify-package.sh
+npm install --prefix target/browser --no-save --ignore-scripts playwright@1.65.1
+target/browser/node_modules/.bin/playwright install chromium
+NODE_PATH="$PWD/target/browser/node_modules" bash tests/ci/browser.sh target/verified/candidate/phrust
+```
+
+The build downloads PHP and build dependencies. Rollback uses the pinned
+RC1 archive and SHA-256 from the existing download server. The installer
+checks run in containers with external networking disabled. The live installer
+stays untouched. After publishing, `bash website/tests/install.sh` without
+arguments separately tests the public download.
+
+The ZTS job also builds the experimental AMPHP feature into a separate
+target directory. It verifies the default build rejects that feature,
+tests configuration and shutdown, and runs the documented quote handler.
+The downloadable package keeps AMPHP disabled.

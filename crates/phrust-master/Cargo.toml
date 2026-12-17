@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Enabled only by the standalone event-loop experiment.
+queue-notifications = []
+
 [dependencies]
 phrust-store = { path = "../phrust-store" }
 phrust-proto = { path = "../phrust-proto" }

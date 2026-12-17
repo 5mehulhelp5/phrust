@@ -3,7 +3,7 @@
 return [
     '/docs' => [
         'title' => 'Quick start',
-        'lead' => 'Install the Phrust '.VERSION.' release candidate on Linux x86-64. The binary includes PHP 8.5.13 ZTS and supports process workers and experimental in-process workers.',
+        'lead' => 'These guides cover Phrust '.VERSION.' in development. The Linux x86-64 installer ships '.INSTALL_VERSION.' with PHP 8.5.13 ZTS. Experimental AMPHP requires a build with the optional feature.',
         'sections' => [
             'install' => [
                 'Install Phrust',
@@ -13,7 +13,7 @@ return [
                 ['Shell', 'export PATH="$HOME/.local/bin:$PATH"'."\n".'phrust --version'],
                 'To inspect the script before running it or choose a destination, download it first. Set `PHRUST_REPLACE=1` only when intentionally replacing an existing binary. Remove the installed executable to uninstall.',
                 ['Shell', 'curl -fsSL https://phrust.dev/install.sh -o install.sh'."\n".'less install.sh'."\n".'BIN_DIR="$HOME/.local/bin" sh install.sh'],
-                'The current RC1 build fixes empty responses after a HEAD request in worker mode. To update an earlier RC1 install in the default directory, use the same user who installed it, then restart running workers.',
+                'To update a previously installed binary in the default directory, use the same user who installed it, then restart running workers.',
                 ['Shell', 'curl -fsSL https://phrust.dev/install.sh | PHRUST_REPLACE=1 sh'],
                 'The release includes OPcache, mbstring, OpenSSL, SQLite and MySQL support. Check your application’s required extensions. The binary uses its own PHP build and does not inherit your CLI extensions.',
             ],
@@ -58,7 +58,7 @@ SH],
                 'Start with the default. Check a dynamic route and a static file before switching to workers. The server handles HTTP/1.1. Terminate HTTPS at a reverse proxy when exposing an application publicly.',
             ],
         ],
-        'links' => ['/install.sh'=>'Inspect the installer','/docs/configuration'=>'Configure phrust.toml','/docs/modes'=>'Compare execution modes', '/docs/frameworks'=>'Framework setup', REPO.'/blob/HEAD/docs/development.md'=>'Build reference'],
+        'links' => ['/install.sh'=>'Inspect the installer','/docs/amphp'=>'Build the experimental RC2 AMPHP worker','/docs/configuration'=>'Configure phrust.toml','/docs/modes'=>'Compare execution modes', '/docs/frameworks'=>'Framework setup', REPO.'/blob/HEAD/docs/development.md'=>'Build reference'],
     ],
     '/docs/modes' => [
         'title' => 'Execution modes',
@@ -168,13 +168,18 @@ docker run --rm --init -p 127.0.0.1:8080:8080 \
 SH],
                 'Every PHP extension must support thread-safe execution. Workers share process resources and receive requests from a shared queue. Leave off `--in-process` for separate worker processes.',
             ],
+            'amphp' => [
+                'AMPHP (Experimental)',
+                'An RC2 worker can overlap asynchronous waits. The AMPHP scheduler passes a separate input to each handler. Keep request data local. A shared application kernel must finish dispatch and cleanup before another request enters it. The regular loop above processes one request at a time.',
+            ],
             'recycle' => [
                 'Recycle deliberately',
                 'Set `pool.requests_per_child` to a positive request count or `pool.recycle_memory_mib` to a positive live PHP heap threshold. At a threshold, Phrust sends the response and restarts the application. This threshold excludes some native memory, so monitor process memory too.',
             ],
         ],
-        'links' => ['/docs/configuration'=>'Configure your pool','/docs/storage'=>'Share cache and sessions','/compare#test'=>'Test session isolation',REPO.'/blob/HEAD/docs/worker-mode.md'=>'Worker internals'],
+        'links' => ['/docs/amphp'=>'AMPHP example and cleanup rules','/docs/configuration'=>'Configure your pool','/docs/storage'=>'Share cache and sessions','/compare#test'=>'Test session isolation',REPO.'/blob/HEAD/docs/worker-mode.md'=>'Worker internals'],
     ],
+    '/docs/amphp' => require ROOT.'/data/amphp.php',
     '/docs/configuration' => require ROOT.'/data/configuration.php',
     '/docs/storage' => [
         'title' => 'Cache and sessions',
@@ -347,10 +352,13 @@ PYTHON],
                 'For comparisons, keep the same PHP version, runtime settings and worker count. Rotate the server order after each round. The sample above measures one local endpoint. The published worker comparison also checked response content and worker identities.',
             ],
         ],
-        'links' => ['/benchmarks/soak'=>'Eight-hour soak results','/benchmarks'=>'Benchmark results',REPO.'/blob/HEAD/docs/testing-real-applications.md'=>'Application test guide',REPO.'/tree/HEAD/tests'=>'Test sources'],
+        'links' => ['/benchmarks/modes'=>'RC2 throughput by mode','/benchmarks/emcube'=>'24-hour emCube soak and guest cart checks','/benchmarks/soak'=>'Eight-hour soak results','/benchmarks'=>'Benchmark results',REPO.'/blob/HEAD/docs/testing-real-applications.md'=>'Application test guide',REPO.'/tree/HEAD/tests'=>'Test sources'],
     ],
+    '/benchmarks/modes' => require ROOT.'/data/modes.php',
     '/benchmarks/soak' => require ROOT.'/data/soak.php',
+    '/benchmarks/emcube' => require ROOT.'/data/emcube.php',
     '/compare' => require ROOT.'/data/compare.php',
+    '/activity' => activityGuide(),
     '/about' => require ROOT.'/data/about.php',
     '/agents' => [
         'title' => 'Phrust for AI agents',

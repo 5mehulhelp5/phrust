@@ -1,0 +1,17 @@
+[package]
+name = "phrust-fiber-lab"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+# Standalone experiment. Normal workspace builds do not compile the lab bindings.
+[workspace]
+
+[dependencies]
+phrust-master = { path = "../../crates/phrust-master", features = ["queue-notifications"] }
+phrust-php = { path = "../../crates/phrust-php" }
+phrust-proto = { path = "../../crates/phrust-proto" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[build-dependencies]
+cc = "1"

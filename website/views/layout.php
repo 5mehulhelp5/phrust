@@ -15,8 +15,14 @@
   <link rel="alternate" type="<?= $alternate === '/llms.txt' ? 'text/plain' : 'text/markdown' ?>" href="<?= h($alternate) ?>">
   <link rel="preload" href="/assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <script>try { document.documentElement.dataset.theme = localStorage.getItem('phrust-theme') || 'light' } catch {}</script>
-  <link rel="stylesheet" href="/assets/site.css?v=<?= VERSION ?>-5">
-  <script src="/assets/site.js?v=<?= VERSION ?>-3" defer></script>
+  <link rel="stylesheet" href="/assets/site.css?v=<?= VERSION ?>-7">
+  <?php if ($path === '/benchmarks/modes'): ?>
+    <link rel="stylesheet" href="/assets/modes.css?v=1">
+  <?php elseif ($view === 'activity'): ?>
+    <link rel="stylesheet" href="/assets/activity.css?v=1">
+    <script src="/assets/activity.js?v=1" defer></script>
+  <?php endif ?>
+  <script src="/assets/site.js?v=<?= VERSION ?>-4" defer></script>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>
@@ -24,7 +30,7 @@
   <div class="wrap topbar">
     <?= logo() ?>
     <nav id="navigation" aria-label="Main">
-      <?php foreach (['/docs'=>'Docs', '/benchmarks'=>'Benchmarks', '/compare'=>'Compare', '/testing'=>'Testing', '/agents'=>'AI agents', '/about'=>'About'] as $href=>$label): ?>
+      <?php foreach (['/docs'=>'Docs', '/benchmarks'=>'Benchmarks', '/compare'=>'Compare', '/activity'=>'Activity', '/testing'=>'Testing', '/agents'=>'AI agents', '/about'=>'About'] as $href=>$label): ?>
         <a href="<?= $href ?>" <?= str_starts_with($path, $href) ? 'aria-current="page"' : '' ?>><?= $label ?></a>
       <?php endforeach ?>
     </nav>

@@ -13,9 +13,9 @@ const INSTALL = 'curl -fsSL https://phrust.dev/install.sh | sh';
 const CLI_START = "phrust init .\nphrust serve --config phrust.toml";
 const GUIDE_GROUPS = [
     'Get started' => ['/docs','/docs/modes','/docs/frameworks'],
-    'Run an app' => ['/docs/workers','/docs/configuration','/docs/storage','/docs/deployment'],
-    'Verify' => ['/testing','/benchmarks','/benchmarks/soak','/agents'],
-    'Project' => ['/compare','/about'],
+    'Run an app' => ['/docs/workers','/docs/amphp','/docs/configuration','/docs/storage','/docs/deployment'],
+    'Verify' => ['/testing','/benchmarks','/benchmarks/modes','/benchmarks/emcube','/benchmarks/soak','/agents'],
+    'Project' => ['/compare','/activity','/about'],
 ];
 
 function guides(): array
@@ -33,7 +33,8 @@ function prose(string $text): string
 
 function markdown(array $page): string
 {
-    $text = '# '.$page['title']."\n\n".$page['lead']."\n\n";
+    $label = isset($page['label']) ? ' ('.$page['label'].')' : '';
+    $text = '# '.$page['title'].$label."\n\n".$page['lead']."\n\n";
     if (isset($page['workers'])) {
         $text .= "## One PHP handler, two servers\n\n";
         foreach ($page['workers'] as $name=>$example) {
@@ -71,7 +72,7 @@ function markdown(array $page): string
 
 function benchmarkMarkdown(array $report): string
 {
-    $text = "# Worker benchmarks\n\n{$report['date']} · PHP {$report['php']} · {$report['workers']} workers · {$report['connections']} connections · {$report['samples']} × {$report['seconds']} seconds. Median after warmup.\n\n";
+    $text = "# Worker benchmarks\n\nRC1 · {$report['date']} · PHP {$report['php']} · {$report['workers']} workers · {$report['connections']} connections · {$report['samples']} × {$report['seconds']} seconds. Median after warmup.\n\n";
     $text .= $report['notes']."\n\n| Framework | Route | Server | Req/s | PSS MiB | Cycles/req | CPU µs/req | p50 ms | p95 ms | p99 ms |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n";
     foreach ($report['routes'] as $route) {
         foreach ($route['servers'] as $server=>$series) {
@@ -83,7 +84,9 @@ function benchmarkMarkdown(array $report): string
     return $text."\n[All rounds](".ORIGIN."/benchmarks.json) · [CSV](".ORIGIN."/benchmarks.csv)"
         ." · [Results and isolation](".$report['source'].") · [Method](".REPO."/blob/HEAD/docs/benchmark-method.md)"
         ." · [History](".REPO."/blob/HEAD/docs/benchmark-history.md)\n"
-        ."\n[Separate eight-hour Phrust worker and cache soak test](".ORIGIN."/benchmarks/soak.md)\n";
+        ."\n[24-hour emCube soak and separate Chromium checks](".ORIGIN."/benchmarks/emcube.md)\n"
+        ."\n[Eight-hour Phrust worker and cache soak test](".ORIGIN."/benchmarks/soak.md)\n"
+        ."\n[RC2 throughput by mode](".ORIGIN."/benchmarks/modes.md)\n";
 }
 
 function agentIndex(array $guides, bool $full): string
@@ -91,10 +94,13 @@ function agentIndex(array $guides, bool $full): string
     $text = "# Phrust\n\n> An open-source Rust HTTP/1.1 server with embedded PHP for Linux. Begin in request-cycle mode. Use worker mode only after testing application state across requests.\n\n";
     $text .= "## Guides\n\n";
     foreach ($guides as $url=>$guide) {
-        $text .= "- [{$guide['title']}](".ORIGIN.$url.".md) - {$guide['lead']}\n";
+        $label = isset($guide['label']) ? ' ('.$guide['label'].')' : '';
+        $text .= "- [{$guide['title']}$label](".ORIGIN.$url.".md) - {$guide['lead']}\n";
     }
     $text .= "\n## Measurements\n\n- [Method and medians](".ORIGIN."/benchmarks.md)\n- [Worker runs as JSON](".ORIGIN."/benchmarks.json)\n- [Worker runs as CSV](".ORIGIN."/benchmarks.csv)\n";
+    $text .= "- [RC2 throughput by mode](".ORIGIN."/benchmarks/modes.json)\n- [RC2 samples by mode](".ORIGIN."/benchmarks/modes.csv)\n";
     $text .= "- [Eight-hour soak summary](".ORIGIN."/benchmarks/soak.json)\n- [Soak samples](".ORIGIN."/benchmarks/soak.csv)\n";
+    $text .= "- [24-hour emCube soak and separate Chromium checks](".ORIGIN."/benchmarks/emcube.json)\n- [emCube minute samples](".ORIGIN."/benchmarks/emcube.csv)\n";
     $text .= "\n## Reference\n\n- [Complete website guides](".ORIGIN."/llms-full.txt)\n";
     $text .= "- [Source](".REPO.")\n- [Detailed project documentation](".REPO."/tree/HEAD/docs)\n";
     if ($full) {

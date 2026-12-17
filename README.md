@@ -1,6 +1,6 @@
 # Phrust
 
-A Rust HTTP/1.1 server with embedded PHP. This branch prepares **1.0.0-rc2**.
+A Rust HTTP/1.1 server with embedded PHP. This branch prepares **1.0.0**.
 Its [configurable worker input](docs/native-request.md) and
 [PSR-7 adapter](php/psr7/README.md) require a local build. The public
 installer still targets the published release.
@@ -38,6 +38,11 @@ phrust serve --config phrust.toml
 Worker mode also supports [in-process PHP threads](docs/worker-mode.md#in-process-workers).
 Build with ZTS PHP and add `--in-process` to run the HTTP server and PHP
 workers in one process. The default keeps separate worker processes.
+
+**[AMPHP (Experimental)](docs/amphp.md)** is an opt-in driver for
+stateless, asynchronous handlers. Try the two-request PHP example, learn
+what to reset between requests and see the [RC2 measurements](docs/rc2-multi.md).
+The local ZTS build needs `--features amphp`. Sessions are disabled in this driver.
 
 In [the RC1 comparison](docs/benchmarks.md), Phrust's in-process workers
 served 4.1% more requests per second on Symfony `/whoami` and 3.1% more on

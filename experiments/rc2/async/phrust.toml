@@ -1,0 +1,21 @@
+# Start from the repository root with a ZTS build compiled with --features amphp.
+[server]
+listen = "127.0.0.1:8181"
+request_timeout = 3
+shutdown_grace = 4
+
+[php]
+handler = "experiments/rc2/async/demo.php"
+worker = "experiments/rc2/async/demo.php"
+
+[php.directives]
+"opcache.enable" = true
+"opcache.jit_buffer_size" = "0"
+
+[pool]
+mode = "worker"
+in_process = true
+request_format = "native"
+children = 1
+amphp = true
+amphp_concurrency = 20

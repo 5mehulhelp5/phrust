@@ -64,6 +64,7 @@ return [
         ],
     ],
     'links' => [
+        '/benchmarks/emcube'=>'24-hour emCube soak and guest cart checks',
         '/testing#soak'=>'Build and run the test',
         REPO.'/blob/21270d6a78068826f93a24f93b6cf6df871b7852/tests/store_soak.py'=>'Test harness on GitHub',
         '/benchmarks/soak.json'=>'Summary and per-client counts (JSON)',

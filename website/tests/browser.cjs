@@ -62,7 +62,9 @@ const { chromium } = require('playwright'),
             assert((await text('#direction')).includes(caption));
         }
         await click('.lab-spec a[href="/benchmarks/soak"]');
-        const slider = page.locator('#soak-time');
+        // The server renders a hidden range input. The deferred script
+        // reveals it when the chart is ready to accept keyboard events.
+        const slider = page.locator('#soak-time:visible');
         await slider.press('Home');
         assert.equal(await text('.soak-chart output'), '00:00:30');
         assert.equal(await text('.soak-legend .cycle b'), '10.61 MiB');
@@ -70,6 +72,20 @@ const { chromium } = require('playwright'),
         assert.equal(await text('.soak-chart output'), '08:00:00');
         assert.equal(await text('.soak-legend .steady b'), '11.16 MiB');
         assert.equal(await page.locator('#results tbody tr').count(), 14);
+        await click('.further a[href="/benchmarks/emcube"]');
+        await slider.press('Home');
+        assert.equal(await text('#trace output'), '00:01 · Burst');
+        assert.equal(await text('.soak-legend .zts b'), '308.32 MiB');
+        await click('#trace .metric-tabs a[href*="measure=p95"]');
+        await click('#trace .switch a[href*="hours=1"]');
+        await slider.press('Home');
+        assert.equal(await text('#trace output'), '23:01 · Burst');
+        await slider.press('ArrowRight');
+        assert.equal(await text('#trace output'), '23:02 · Paced');
+        await slider.press('End');
+        assert.equal(await text('#trace output'), '24:00 · Quiet');
+        assert.equal(await text('.soak-legend .pool b'), '252 ms');
+        assert.equal(await text('.soak-legend .zts b'), '244 ms');
         await click('.theme-toggle');
         await page.keyboard.press('Control+k');
         await page.locator('dialog input').fill('phrust_cache_increment');
@@ -120,7 +136,40 @@ const { chromium } = require('playwright'),
             await img.decode();
             return img.naturalWidth > 0;
         }));
-        for (const path of ['/about', '/', '/compare', '/docs/configuration', '/benchmarks?metric=cycles_per_request', '/benchmarks/soak']) {
+        await page.goto(base + '/benchmarks/modes');
+        assert.match(await text('.mode-title'), /Full-page cache off/);
+        assert.equal(await page.locator('[data-mode]').count(), 3);
+        await click('.mode-switch a[href*="route=category"]');
+        assert.match(await text('.mode-title'), /Magento · Category/);
+        await click('.mode-switch a[href*="app=symfony"]');
+        await click('.mode-switch a[href*="route=lookup"]');
+        await click('.mode-switch a[href*="app=laravel"]');
+        assert.match(await text('.mode-title'), /Laravel · HTTP \+ SQL/);
+        await click('.mode-samples summary');
+        assert.equal(await page.locator('.mode-samples td:visible').count(), 18);
+        await page.goto(base + '/docs/amphp');
+        assert.match(await text('.guide .experiment-label'), /Experimental/);
+        assert.match(await text('.amp-result'), /PLN finishes at 10 ms/);
+        await page.uncheck('#amp-overlap');
+        assert.match(await text('.amp-result'), /finishes at 25 ms/);
+        await click('#worker .copy');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await page.locator('#worker pre code').textContent());
+        await page.goto(base + '/activity');
+        const month = page.locator('#inspect-month:visible');
+        await month.press('Home');
+        assert.equal(await month.inputValue(), '0');
+        assert.equal(await text('.history-detail output'), await page.locator('.month-value').first().getAttribute('data-month'));
+        await month.press('End');
+        assert.equal(await month.inputValue(), '24');
+        await click('.activity-controls a[href*="range=shared"]');
+        await click('.activity-metrics a[href*="measure=merged"]');
+        await click('.activity-controls a[href*="view=phrust"]');
+        assert.equal(await page.locator('.repo-summary').count(), 1);
+        assert.match(await text('.history-content h2'), /Merged PRs/);
+        assert(new URL(page.url()).searchParams.get('range') === 'shared');
+        await page.goBack();
+        assert.equal(await page.locator('.repo-summary').count(), 2);
+        for (const path of ['/about', '/', '/compare', '/activity', '/docs/amphp', '/benchmarks/modes', '/docs/configuration', '/benchmarks?metric=cycles_per_request', '/benchmarks/soak', '/benchmarks/emcube']) {
             await page.goto(base + path);
             await page.evaluate(() => document.fonts.ready);
             for (const width of [320, 390, 741, 901, 980, 1111, 1400]) {
@@ -150,7 +199,19 @@ const { chromium } = require('playwright'),
         assert.equal(await nojs.locator('.soak-plot polyline').count(), 2);
         assert(await nojs.locator('#soak-time').isHidden());
         assert.match(await nojs.locator('#results').innerText(), /42,064,938/);
+        await nojs.click('.further a[href="/benchmarks/emcube"]');
+        await nojs.click('#trace .metric-tabs a[href*="measure=recycles"]');
+        assert.equal(await nojs.locator('.soak-legend .pool b').innerText(), '630');
+        assert(await nojs.locator('#soak-time').isHidden());
+        await nojs.goto(base + '/benchmarks/modes');
+        await nojs.click('.mode-switch a[href*="app=symfony"]');
+        await nojs.click('.mode-switch a[href*="route=lookup"]');
+        assert.equal(await nojs.locator('[data-mode]').count(), 6);
+        assert.match(await nojs.locator('.mode-title').innerText(), /AMPHP experimental/);
         await nojs.click('#navigation a[href="/docs"]');
+        await nojs.click('.guide-index a[href="/docs/amphp"]');
+        await nojs.uncheck('#amp-overlap');
+        assert.match(await nojs.locator('.amp-result').innerText(), /finishes at 25 ms/);
         await nojs.click('.guide-index a[href="/docs/workers"]');
         assert.match(await nojs.locator('h1').innerText(), /Worker mode/);
         await nojs.click('a[href="/compare#test"]');
@@ -160,6 +221,12 @@ const { chromium } = require('playwright'),
         assert.equal(await nojs.locator('.shared .running:visible').count(), 0);
         await nojs.click('#navigation a[href="/about"]');
         assert.match(await nojs.locator('h1').innerText(), /Jakub Winkler/);
+        await nojs.click('#navigation a[href="/activity"]');
+        await nojs.click('.activity-controls a[href*="range=6m"]');
+        await nojs.click('.activity-metrics a[href*="measure=releases"]');
+        await nojs.click('.month-table summary');
+        assert.equal(await nojs.locator('.month-table tbody tr:visible').count(), 7);
+        assert.match(await nojs.locator('.history-content h2').innerText(), /Releases/);
         await nojs.close();
         console.log(
             'Browser navigation, clipboard, chart controls, back, keyboard search, mobile theme and JS-disabled mode passed for',

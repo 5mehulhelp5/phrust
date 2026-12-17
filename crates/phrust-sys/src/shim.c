@@ -194,8 +194,22 @@ PHP_FUNCTION(phrust_handle_native_request)
 
 #include "store.h"
 
+/* Optional functions are owned by the embedded module for its entire life.
+ * Registering them during request execution leaves them without a module
+ * when OPcache compiles function_exists() for the worker. */
+static _Thread_local const zend_function_entry *phrust_extra_functions;
+
+void phrust_install_extra_functions(const zend_function_entry *functions)
+{
+    phrust_extra_functions = functions;
+}
+
 static PHP_MINIT_FUNCTION(phrust)
 {
+    if (phrust_extra_functions &&
+        zend_register_functions(NULL, phrust_extra_functions, NULL, MODULE_PERSISTENT) == FAILURE) {
+        return FAILURE;
+    }
     REGISTER_STRING_CONSTANT("PHRUST_REQUEST_FORMAT", phrust_native_requests ? "native" : "cgi", CONST_PERSISTENT);
     phrust_register_request();
     return php_session_register_module(&phrust_session_module);

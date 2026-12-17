@@ -6,7 +6,7 @@
         <?php foreach (GUIDE_GROUPS as $group=>$urls): ?>
           <div class="group-title"><?= h($group) ?></div>
           <?php foreach ($urls as $url): ?>
-            <a href="<?= $url ?>" <?= $path===$url ? 'aria-current="page"' : '' ?>><?= h($guides[$url]['title'] ?? 'Benchmarks') ?></a>
+            <a href="<?= $url ?>" <?= $path===$url ? 'aria-current="page"' : '' ?>><?= h($guides[$url]['title'] ?? 'Benchmarks') ?><?php if (isset($guides[$url]['label'])): ?> <span class="experiment-label"><?= h($guides[$url]['label']) ?></span><?php endif ?></a>
           <?php endforeach ?>
         <?php endforeach ?>
       </nav>
@@ -18,8 +18,12 @@
       <a class="md-link" href="<?= h($alternate) ?>"><?= icon('code',16) ?> Markdown</a>
     </div>
     <h1><?= h($guide['title']) ?></h1>
+    <?php if (isset($guide['label'])): ?>
+      <div class="experiment-label"><?= h($guide['label']) ?> · <?= h(VERSION) ?></div>
+    <?php endif ?>
     <p class="lead"><?= h($guide['lead']) ?></p>
-    <?php if ($path === '/docs/configuration'): ?>
+    <?php if ($path === '/docs/amphp') require ROOT.'/views/amp-timeline.php' ?>
+    <?php if (in_array($path, ['/docs/configuration', '/docs/amphp'], true)): ?>
       <details class="section-index">
         <summary>Jump to a section</summary>
         <?php foreach ($guide['sections'] as $id=>$blocks): ?>
@@ -42,7 +46,11 @@
       <?php foreach ($guide['sections'] as $id=>$blocks): ?>
         <a href="#<?= $id ?>"><?= h($blocks[0]) ?></a>
       <?php endforeach ?>
-      <a class="repo-link" href="<?= REPO ?>/blob/HEAD/website/data/<?= $path === '/docs/configuration' ? 'configuration' : 'guides' ?>.php">View source <?= icon('up',14) ?></a>
+      <?php if ($path === '/docs/amphp'): ?>
+        <a class="repo-link" href="#worker">View the PHP example <?= icon('down',14) ?></a>
+      <?php else: ?>
+        <a class="repo-link" href="<?= REPO ?>/blob/HEAD/website/data/<?= $path === '/docs/configuration' ? 'configuration' : 'guides' ?>.php">View source <?= icon('up',14) ?></a>
+      <?php endif ?>
     </nav>
   </aside>
 </div>

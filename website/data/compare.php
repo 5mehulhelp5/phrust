@@ -87,6 +87,7 @@ SH],
         ],
     ],
     'links' => [
+        '/activity'=>'Compare GitHub activity',
         '/benchmarks'=>'Explore all 20 benchmark runs',
         '/docs/modes'=>'Choose a Phrust execution mode',
         '/docs/storage'=>'Configure session storage',

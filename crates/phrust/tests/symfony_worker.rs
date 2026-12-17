@@ -27,10 +27,15 @@ fn app_available() -> bool {
 
 /// Installs the worker script the way a deployment would: into the app's
 /// `public/`, from the fixture the documentation tells operators to copy.
-fn install_worker() -> PathBuf {
+fn install_worker(port: u16) -> PathBuf {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/fixtures/symfony/public/phrust-worker.php");
-    let installed = app_root().join("public/phrust-worker.php");
+    // The setup script owns phrust-worker.php. The native framework suite
+    // needs that file after these Rust tests have stopped their servers.
+    let installed = app_root().join(format!(
+        "public/phrust-test-{}-{port}.php",
+        std::process::id()
+    ));
     std::fs::copy(&source, &installed)
         .unwrap_or_else(|error| panic!("install {}: {error}", source.display()));
     installed
@@ -40,13 +45,14 @@ struct Server {
     child: std::process::Child,
     port: u16,
     jars: PathBuf,
+    worker: PathBuf,
 }
 
 impl Server {
     fn start(port: u16, children: &str) -> Self {
         let jars = std::env::temp_dir().join(format!("phrust-worker-{port}"));
         std::fs::create_dir_all(&jars).expect("cookie jar directory");
-        let worker = install_worker();
+        let worker = install_worker(port);
 
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_phrust"))
             .args([
@@ -65,7 +71,12 @@ impl Server {
             .spawn()
             .expect("spawn phrust");
 
-        let server = Self { child, port, jars };
+        let server = Self {
+            child,
+            port,
+            jars,
+            worker,
+        };
         let deadline = Instant::now() + Duration::from_secs(120);
         while Instant::now() < deadline {
             if server.get_anonymous("/whoami").contains("area=WHOAMI") {
@@ -180,7 +191,7 @@ impl Drop for Server {
         self.child.kill().ok();
         self.child.wait().ok();
         std::fs::remove_dir_all(&self.jars).ok();
-        std::fs::remove_file(app_root().join("public/phrust-worker.php")).ok();
+        std::fs::remove_file(&self.worker).ok();
     }
 }
 
