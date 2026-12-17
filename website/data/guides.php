@@ -369,6 +369,17 @@ PYTHON],
                 'Use `/llms.txt` to discover topics. Retrieve a single guide by appending `.md` to its URL, or load the complete collection from `/llms-full.txt`. You can also request a guide or benchmark report with the header `Accept: text/markdown`. All of these work without JavaScript.',
                 ['Shell',"curl -fsS ".ORIGIN."/llms.txt\ncurl -fsS ".ORIGIN."/docs/workers.md"],
             ],
+            'agent-search' => [
+                'Search the documentation',
+                'Send a GET request to `/.well-known/search?q={query}` with short, URL-encoded keywords. Each result links to a guide or benchmark report in Markdown. Use `/search.json` for JSON results. Both endpoints accept a single UTF-8 query of up to 256 bytes. All search terms must match.',
+                ['Shell',"curl -fsSG --data-urlencode 'q=Laravel session' ".ORIGIN."/.well-known/search"],
+                'The homepage and every guide support `Accept: text/markdown`. Responses include search metadata and an approximate token count based on four bytes per token. Direct Markdown URLs work without a custom header.',
+            ],
+            'mcp' => [
+                'Connect an MCP client',
+                'Add `https://phrust.dev/mcp` as a Streamable HTTP server. The public tools require no account or API key. Use `search_phrust` with a `query` to find documents and `read_phrust` with a `path` such as `/docs/workers` to read one. These tools only read published content. Keep credentials and private project data out of search queries.',
+                'Browsers with WebMCP support can also run `search_phrust` directly from this page. The downloadable setup skill includes steps for checking a PHP project and testing session isolation. Verify its SHA-256 digest against the skill index before using it.',
+            ],
             'prompt' => [
                 'Set up an existing PHP application',
                 ['Prompt','Read '.ORIGIN.<<<'TEXT'

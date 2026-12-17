@@ -228,12 +228,49 @@ const { chromium } = require('playwright'),
         assert.equal(await nojs.locator('.month-table tbody tr:visible').count(), 7);
         assert.match(await nojs.locator('.history-content h2').innerText(), /Releases/);
         await nojs.close();
+        // Exercise the WebMCP contract on engines with and without a native API.
+        const tools = await browser.newPage();
+        await tools.addInitScript(() => {
+            Object.defineProperty(document, 'modelContext', {
+                value: {
+                    registerTool(tool, { signal }) {
+                        window.registered = tool;
+                        if (!(signal instanceof AbortSignal)) throw Error('Missing tool lifetime');
+                        return Promise.resolve();
+                    },
+                },
+            });
+        });
+        await tools.goto(base);
+        const result = await tools.evaluate(async () => {
+            const tool = window.registered;
+            return [tool.name, tool.inputSchema.required, await tool.execute({ query: 'LMDB' })];
+        });
+        assert.equal(result[0], 'search_phrust');
+        assert.deepEqual(result[1], ['query']);
+        assert.match(result[2].content[0].text, /\/docs\/storage/);
+        await tools.close();
         console.log(
             'Browser navigation, clipboard, chart controls, back, keyboard search, mobile theme and JS-disabled mode passed for',
             base,
         );
     }
     await browser.close();
+    const preview = await chromium.launch({
+        args: ['--enable-experimental-web-platform-features', '--enable-blink-features=WebMCP'],
+    });
+    const page = await preview.newPage();
+    for (const base of targets.length ? targets : ['http://127.0.0.1:8197']) {
+        await page.goto(base);
+        const answer = await page.evaluate(async () => {
+            const api = document.modelContext;
+            const search = (await api.getTools()).find(tool => tool.name === 'search_phrust');
+            return api.executeTool(search, { query: 'LMDB' });
+        });
+        assert.match(answer, /\/docs\/storage/);
+        console.log('Chromium WebMCP registered and executed search_phrust for', base);
+    }
+    await preview.close();
 })().catch((err) => {
     console.error(err);
     process.exit(1);

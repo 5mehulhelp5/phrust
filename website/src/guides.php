@@ -92,7 +92,9 @@ function benchmarkMarkdown(array $report): string
 function agentIndex(array $guides, bool $full): string
 {
     $text = "# Phrust\n\n> An open-source Rust HTTP/1.1 server with embedded PHP for Linux. Begin in request-cycle mode. Use worker mode only after testing application state across requests.\n\n";
-    $text .= "## Guides\n\n";
+    $text .= "## Discover\n\n- [Start here](".ORIGIN."/index.md)\n- [Search guides](".ORIGIN."/.well-known/search?q=workers)\n"
+        ."- [Discovery catalog](".ORIGIN."/.well-known/ai-catalog.json)\n- [Phrust skill](".ORIGIN.SKILL_PATH.")\n"
+        ."- [Documentation API](".ORIGIN."/openapi.json)\n- [MCP tools](".ORIGIN."/agents#mcp)\n\n## Guides\n\n";
     foreach ($guides as $url=>$guide) {
         $label = isset($guide['label']) ? ' ('.$guide['label'].')' : '';
         $text .= "- [{$guide['title']}$label](".ORIGIN.$url.".md) - {$guide['lead']}\n";

@@ -51,9 +51,18 @@ Serve the site at the root of `https://phrust.dev`. The `ORIGIN` constant in
 
 ## Deployment and downloads
 
-The production layout uses the service and Caddy configuration in `deploy/`.
-Place `public/`, `src/`, `data/`, `views/`, `worker.php`, `phrust.toml` and
-`bin/phrust` in a versioned directory under `/srv/phrust.dev/builds`. Point
+Build from the committed revision with PHP CLI and Git. The script generates
+`data/sitemap.xml` from the same route list used by the PHP application.
+
+```sh
+mkdir -p target
+bash website/deploy/package-site.sh HEAD > target/site.tar.gz
+```
+
+Extract the archive into a fresh directory under `/srv/phrust.dev/builds`.
+Place the verified binary at `bin/phrust`. Validate `deploy/Caddyfile` with
+`caddy validate --config deploy/Caddyfile --adapter caddyfile`. Install it
+as `/etc/caddy/Caddyfile` and reload Caddy when the rules change. Point
 `/srv/phrust.dev/current` at that directory and restart `phrust-site`. The
 service uses two process workers and a private readiness listener. Check
 `curl -fsS http://127.0.0.1:9090/ready` on the host and verify the HTTPS site.
@@ -163,9 +172,26 @@ extension versions in a clean Linux environment with no PHP installed.
 | `/about.md` | Author, project history and links |
 | `/benchmarks.json`, `/benchmarks.csv` | All measured worker runs |
 | `/search.json?q=workers` | Search results |
+| `/index.md` | Homepage, installation and measurements |
+| `/.well-known/search?q=workers` | Keyword search with Markdown links, also accepts QUERY with plain text or JSON |
+| `/.well-known/api-catalog`, `/openapi.json`, `/api/status` | API linkset, OpenAPI description and documentation status |
+| `/.well-known/ai-catalog.json`, `/.well-known/poppy.json` | Public capability catalog and signed-out discovery |
+| `/.well-known/agent-skills/index.json` | Phrust setup skill, download path and SHA-256 |
+| `/.well-known/mcp/server-card.json`, `/mcp/server-card` | MCP metadata for the read-only `/mcp` endpoint |
 | `/sitemap.xml`, `/robots.txt` | Site discovery |
 
-Guides and benchmarks also honor `Accept: text/markdown`. For example
+Phrust hides dotfiles. The Caddy configuration maps a short list of
+`/.well-known/` paths to `/discovery/` routes before proxying. Direct
+development servers use those internal paths. Run `python3 -B website/tests/agents.py https://phrust.dev`
+to exercise the public URLs after deployment. A checkout without the generated
+sitemap renders it from the route list on demand.
+
+The homepage, guides and benchmarks honor `Accept: text/markdown`.
+The YAML search metadata matches the HTML head. `X-Markdown-Tokens` is a
+four-bytes-per-token estimate. Skill downloads have their own front matter.
+The MCP tools accept only a search query or an existing public page path.
+They have no user accounts, write operations, or external fetches.
+WebMCP is a progressive enhancement for browsers that support tool registration.
 
 ```bash
 curl -fsS -H 'Accept: text/markdown' http://127.0.0.1:8197/docs/workers

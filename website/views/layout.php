@@ -5,6 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= h($title) ?></title>
   <meta name="description" content="<?= h($description) ?>">
+  <?php foreach (SEARCH_AGENT as $key=>$value): ?>
+    <meta name="agent:<?= h($key) ?>" content="<?= h($value) ?>">
+  <?php endforeach ?>
+  <link rel="ai-catalog" type="application/json" href="/.well-known/ai-catalog.json">
+  <link rel="api-catalog" type="application/linkset+json" href="/.well-known/api-catalog">
+  <link rel="sitemap" type="application/xml" href="/sitemap.xml">
   <meta name="theme-color" content="#fcfbf8">
   <meta property="og:title" content="<?= h($title) ?>">
   <meta property="og:description" content="<?= h($description) ?>">
@@ -23,6 +29,7 @@
     <script src="/assets/activity.js?v=1" defer></script>
   <?php endif ?>
   <script src="/assets/site.js?v=<?= VERSION ?>-4" defer></script>
+  <script src="/assets/webmcp.js?v=1" defer></script>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>

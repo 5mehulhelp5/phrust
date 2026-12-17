@@ -107,6 +107,7 @@ jobs:
             python3 tests/production.py target/release/phrust
             python3 tests/php_ini.py target/release/phrust
             cd website
+            php tools/generate-sitemap.php
             ../target/release/phrust serve --config phrust.toml --listen 127.0.0.1:8197 &
             server=$!
             trap "kill -TERM $server" EXIT

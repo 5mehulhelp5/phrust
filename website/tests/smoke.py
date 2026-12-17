@@ -15,12 +15,17 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
+from agents import check_agents
+
 BASE = (sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8197').rstrip('/')
 ORIGIN = 'https://phrust.dev'
 USER_AGENT = 'Phrust-Site-Checks (+https://github.com/jakwinkler/phrust)'
 
 
 def get(path, mime='text/html', status=200, accept="*/*"):
+    # Caddy rewrites only the published discovery URLs in production.
+    if BASE.startswith('http://127.0.0.1:') and path.startswith('/.well-known/'):
+        path = path.replace('/.well-known/', '/discovery/', 1)
     try:
         headers = {'Accept': accept, 'User-Agent': USER_AGENT}
         response = urlopen(Request(BASE + path, headers=headers), timeout=6)
@@ -61,6 +66,7 @@ def check_pages():
     locations = [item.text for item in sitemap.findall('.//{*}loc')]
     assert all(url.startswith(ORIGIN + '/') for url in locations)
     urls = [urlsplit(url).path for url in locations]
+    assert len(set(urls)) == len(urls) and '/search' not in urls
     pages = {url: Page(url) for url in [*urls, '/search']}
     assert {'/', '/docs', '/benchmarks', '/testing', '/agents', '/about', '/compare'} <= pages.keys()
     assert {'/about', '/compare'} <= set(pages['/'].links)
@@ -87,14 +93,14 @@ def check_pages():
         assert metric in pages['/agents'].body
     for url in urls:
         assert f'rel="canonical" href="{ORIGIN}{url}"' in pages[url].body
-        if url == '/':
-            continue
-        md = url + '.md'
+        md = '/index.md' if url == '/' else url + '.md'
         assert (ORIGIN + md + ')').encode() in index, md
         content = get(md, 'text/markdown')
         assert get(url, 'text/markdown', accept='text/markdown') == content, url
         assert get(url, accept='text/markdown;q=0, text/html').startswith(b'<!doctype html>'), url
-        assert content.startswith(b'# ') and content in full, md
+        assert content.startswith(b'---\nagent:\n') and b'/.well-known/search?q={query}' in content, md
+        body = content.split(b'\n---\n\n', 1)[1]
+        assert body.startswith(b'# ') and (url == '/' or body in full), md
     assets = set()
     for path, page in pages.items():
         assets.update(page.assets)
@@ -129,7 +135,7 @@ def check_pages():
     assert '/docs/amphp' in pages['/'].links and '/docs/amphp' in pages['/docs/workers'].links
     assert 'Experimental' in pages['/docs/amphp'].body and 'amp-overlap' in pages['/docs/amphp'].ids
     amp = get('/docs/amphp.md', 'text/markdown').decode()
-    assert amp.startswith('# AMPHP (Experimental)') and '--features amphp' in amp
+    assert '\n# AMPHP (Experimental)' in amp and '--features amphp' in amp
     assert 'finally' in amp and 'session startup' in amp and 'amphp_concurrency' in config
     toml = tomllib.loads(re.search(r'```toml\n(.*?)\n```', amp, re.S).group(1))
     assert toml['pool']['amphp'] is True and toml['pool']['amphp_concurrency'] == 2
@@ -371,7 +377,7 @@ def check_reuse():
         if i % 4 == 0:
             return get('/missing', status=404)
         if i % 4 == 1:
-            return get('/docs.md', 'text/markdown')
+            return get('/', 'text/markdown', accept='text/markdown')
         if i % 4 == 2:
             return get('/benchmarks.json', 'application/json')
         return get('/')
@@ -386,6 +392,7 @@ if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O so assertions are active')
     check_pages()
+    check_agents(BASE, through_proxy=not BASE.startswith('http://127.0.0.1:'))
     check_data()
     check_modes()
     check_soak()

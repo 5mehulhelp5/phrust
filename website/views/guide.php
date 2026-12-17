@@ -33,7 +33,9 @@
     <?php endif ?>
     <?php if ($path === '/agents'): ?>
       <div class="resources">
-        <?php foreach (['/llms.txt'=>'Guide index','/llms-full.txt'=>'Full context','/benchmarks.json'=>'Benchmark data','/benchmarks/soak.json'=>'Soak results'] as $url=>$name): ?>
+        <?php foreach (['/llms.txt'=>'Guide index','/llms-full.txt'=>'Full context','/benchmarks.json'=>'Benchmark data','/benchmarks/soak.json'=>'Soak results',
+            '/openapi.json'=>'OpenAPI','/mcp/server-card'=>'MCP server card','/.well-known/ai-catalog.json'=>'Agent catalog',
+            '/.well-known/agent-skills/index.json'=>'Skills index', SKILL_PATH=>'Phrust skill','/.well-known/search?q=workers'=>'Search example'] as $url=>$name): ?>
           <div><a href="<?= $url ?>"><strong><?= $name ?></strong><code><?= $url ?></code></a><button type="button" class="copy" aria-label="Copy <?= $name ?> URL" title="Copy URL" data-url="<?= $url ?>"><?= icon('copy',17) . icon('check',17) ?></button></div>
         <?php endforeach ?>
       </div>

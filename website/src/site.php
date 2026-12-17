@@ -6,6 +6,8 @@ require_once __DIR__.'/activity.php';
 require_once __DIR__.'/emcube.php';
 require_once __DIR__.'/modes.php';
 require_once __DIR__.'/guides.php';
+require_once __DIR__.'/discovery.php';
+require_once __DIR__.'/mcp.php';
 
 // Label, unit, decimal places and chart caption. Keep the CSV keys stable.
 const METRICS = [
@@ -78,15 +80,31 @@ function exportCsv(array $report): void
 
 function results(array $guides, string $query): array
 {
-    $index = ['/benchmarks'=>['title'=>'Benchmarks', 'lead'=>'Throughput, latency, memory, CPU cycles, FrankenPHP comparison and raw data.']] + $guides;
-    $matches = [];
-    foreach ($index as $url=>$guide) {
-        $text = isset($guides[$url]) ? markdown($guide) : implode(' ', $guide);
-        if ($query === '' || stripos($text, $query) !== false) {
-            $matches[] = ['url'=>$url, 'title'=>$guide['title'], 'summary'=>$guide['lead']];
+    static $index;
+    if ($index === null) {
+        $index = [];
+        $index['/benchmarks'] = ['Benchmarks', 'Throughput, latency, memory, CPU cycles, FrankenPHP comparison and raw data.', strtolower(benchmarkMarkdown(report()))];
+        foreach ($guides as $url=>$guide) {
+            $index[$url] = [$guide['title'], $guide['lead'], strtolower(markdown($guide))];
         }
     }
-    return $matches;
+    $terms = array_unique(preg_split('/\s+/', strtolower($query), -1, PREG_SPLIT_NO_EMPTY));
+    $matches = $scores = [];
+    foreach ($index as $url=>[$title,$summary,$text]) {
+        $weight = 0;
+        foreach ($terms as $term) {
+            if (!str_contains($text, $term)) {
+                continue 2;
+            }
+            $weight += 10 * (int)str_contains(strtolower($title), $term) + min(8, substr_count($text, $term));
+        }
+        $matches[$url] = compact('url', 'title', 'summary');
+        $scores[$url] = $weight;
+    }
+    if ($matches) {
+        uksort($matches, static fn($a,$b) => $scores[$b] <=> $scores[$a]);
+    }
+    return array_values($matches);
 }
 
 // Prefer HTML for browsers and generic HTTP clients. A reader can also
@@ -124,11 +142,28 @@ function respond(): void
     header('X-Content-Type-Options: nosniff');
     header('Content-Type: text/html; charset=utf-8');
     header('Referrer-Policy: strict-origin-when-cross-origin');
-    header('Link: </llms.txt>; rel="help"; type="text/plain"');
+    header('Link: '.DISCOVERY_LINKS);
+    if ($path === '/mcp') {
+        handleMcp();
+        return;
+    }
+    if ($path === '/discovery/search' || $path === '/.well-known/search') {
+        handleAgentSearch();
+        return;
+    }
     if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
         header('Allow: GET, HEAD');
         http_response_code(405);
         asText("Method not allowed\n");
+        return;
+    }
+    if (in_array($path, ['/search', '/search.json'], true)
+        && !validQuery($_GET['q'] ?? '')) {
+        http_response_code(400);
+        asText("Expected a single UTF-8 search query of up to 256 bytes.\n");
+        return;
+    }
+    if (discovery($path)) {
         return;
     }
     switch ($path) {
@@ -145,8 +180,11 @@ function respond(): void
         case '/benchmarks.csv':
             exportCsv($report);
             return;
+        case '/index.md':
+            asMarkdown(homepageMarkdown());
+            return;
         case '/benchmarks.md':
-            asText(benchmarkMarkdown($report), 'text/markdown');
+            asMarkdown(benchmarkMarkdown($report));
             return;
         case '/benchmarks/modes.json':
             asText(json_encode(modeReport(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 'application/json');
@@ -173,16 +211,14 @@ function respond(): void
             asText(json_encode(results($guides, $query), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 'application/json');
             return;
         case '/robots.txt':
-            asText("User-agent: *\nAllow: /\nSitemap: ".ORIGIN."/sitemap.xml\n");
+            asText(robots());
             return;
         case '/sitemap.xml':
-            $xml = '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
-            foreach (['/', '/benchmarks', ...array_keys($guides)] as $url) {
-                $xml .= '<url><loc>'.ORIGIN.h($url).'</loc></url>';
-            }
-            asText($xml.'</urlset>', 'application/xml');
+            $file = ROOT.'/data/sitemap.xml';
+            asText(is_file($file) ? file_get_contents($file) : sitemap(), 'application/xml');
             return;
         case '/':
+            $alternate = '/index.md';
             $title = 'Phrust — The PHP server built in Rust';
             $description = 'Run PHP applications with a Rust HTTP server and embedded PHP. Compare worker benchmarks, start a project and test your configuration.';
             $view = 'home';
@@ -199,10 +235,15 @@ function respond(): void
             $matches = results($guides, $query);
             $view = 'search';
             header('X-Robots-Tag: noindex');
+            header('Vary: Accept');
+            if (wantsMarkdown($_SERVER['HTTP_ACCEPT'] ?? '')) {
+                asMarkdown(searchMarkdown($query));
+                return;
+            }
             break;
         default:
             if (str_ends_with($path, '.md') && isset($guides[substr($path, 0, -3)])) {
-                asText(markdown($guides[substr($path, 0, -3)]), 'text/markdown');
+                asMarkdown(markdown($guides[substr($path, 0, -3)]));
                 return;
             }
             if (isset($guides[$path])) {
@@ -226,7 +267,7 @@ function respond(): void
         header('Link: <'.$alternate.'>; rel="alternate"; type="text/markdown"', false);
         header('Vary: Accept');
         if (wantsMarkdown($_SERVER['HTTP_ACCEPT'] ?? '')) {
-            asText(isset($guide) ? markdown($guide) : benchmarkMarkdown($report), 'text/markdown');
+            asMarkdown($path === '/' ? homepageMarkdown() : (isset($guide) ? markdown($guide) : benchmarkMarkdown($report)));
             return;
         }
     }

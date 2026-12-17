@@ -1,4 +1,6 @@
 /target
+/website/data/sitemap.xml
+/website/tests/__pycache__/
 /apps
 /bench/bin/
 

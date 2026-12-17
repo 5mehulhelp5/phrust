@@ -17,6 +17,12 @@ phrust.dev {
 		file_server
 	}
 	handle {
+		# Translate the public discovery URLs to ordinary application routes.
+		@discovery path /.well-known/api-catalog /.well-known/ai-catalog.json /.well-known/search /.well-known/poppy.json /.well-known/mcp/server-card.json /.well-known/agent-skills/index.json /.well-known/agent-skills/phrust/SKILL.md
+		uri @discovery replace /.well-known/ /discovery/ 1
+		request_body /mcp {
+			max_size 32KB
+		}
 		@dynamic not path /assets/*
 		header @dynamic Cache-Control "no-store"
 		header /assets/* Cache-Control "public, max-age=300"
