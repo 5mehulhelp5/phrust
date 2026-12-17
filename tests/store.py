@@ -189,6 +189,35 @@ while (phrust_handle_request(static function () use ($boot) {
         print("memory plateau passed (heap bytes, resources, anonymous KiB)", snapshots, flush=True)
 
 
+def lmdb_expiry_recovery(directory):
+    # Fill a real map with small records. Allocation depends on how the
+    # expiry keys sort, so check writes throughout reclamation and afterwards.
+    php = r"""<?php
+    while (phrust_handle_request(static function () {
+        if (isset($_GET['fill'])) {
+            if (!phrust_cache_set('live', 'keep', 0)) throw new Exception('control');
+            $value = str_repeat('x', 500);
+            for ($i = 0; $i < 3000; ++$i) {
+                if (!phrust_cache_set('key'.$i, $value, 4)) break;
+            }
+            echo $i;
+            return;
+        }
+        echo json_encode([phrust_cache_get('key0'), phrust_cache_get('live'),
+                          phrust_cache_set('small', 'ok', 10)]);
+    })) {}
+    """
+    config = f'[store]\nbackend="lmdb"\ncache_mib=1\npath="{directory}/capacity"\n'
+    with server(1, source=php, extra=config, in_process=False, deadline=10) as (_, port, _, _):
+        code, count, _ = fetch(port, '/?fill')
+        assert code == 200 and 0 < int(count) < 3000, (code, count)
+        time.sleep(4.1)
+        for i in range(80):
+            code, data, _ = fetch(port, '/')
+            assert code == 200 and json.loads(data) == [None, 'keep', True], (i, code, data)
+    print("LMDB expiry recovery and live entries passed", flush=True)
+
+
 def check():
     with tempfile.TemporaryDirectory() as directory:
         bad_config(directory)
@@ -228,6 +257,7 @@ def check():
         with server(1, source=WORKER, ini=INI, extra=disk) as (_, port, _, _):
             assert request(port, "count", sid)[:2] == [sid, 75]
         print("LMDB process concurrency, recycling and restart passed", flush=True)
+        lmdb_expiry_recovery(directory)
 
 
 if __name__ == "__main__":

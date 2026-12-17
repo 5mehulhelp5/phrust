@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from unittest.mock import patch
 
 from production import BINARY, get, server
@@ -87,6 +88,55 @@ def selection(directory, options):
     with server(PROBE, True, ["--php-ini", chosen, *options]) as (port, _, _, _):
         result = read(port)
         assert result["main"] == str(chosen) and result["memory"] == "304M", result
+
+
+def lazy_globals(directory, options):
+    config = directory / "globals.toml"
+    handler = """
+        global $count;
+        $count ??= 0;
+        echo json_encode([++$count, ini_get('auto_globals_jit'), $_SERVER['REQUEST_URI'],
+                          $_REQUEST, $_ENV['PHRUST_INI_TEST']]);
+        $_ENV['PHRUST_INI_TEST'] = 'changed';
+    """
+    for settings in ('ini = "auto_globals_jit=1"\n[php.directives]', '[php.directives]\nauto_globals_jit = true'):
+        config.write_text(f"""[php]
+{settings}
+variables_order = "EGPCS"
+request_order = "GP"
+""")
+        with server(handler, True, ["--config", config, *options]) as (port, _, _, _):
+            assert read(port, "/?a=9") == [1, "1", "/?a=9", {"a": "9"}, "expanded"]
+            assert read(port, "/?b=12") == [2, "1", "/?b=12", {"b": "12"}, "expanded"]
+            assert read(port) == [3, "1", "/", [], "expanded"]
+
+
+def fork_execution_timer(directory):
+    # Both builds support forked children. ZTS uses a kernel timer that is
+    # local to the PHP thread and must be recreated in the child.
+    config = directory / "fork-timer.toml"
+    config.write_text("[php.directives]\nmax_execution_time=1\nmax_input_time=-1\n")
+    handler = """
+        if (isset($_GET['slow'])) {
+            $end = microtime(true) + 4;
+            while (microtime(true) < $end) {}
+        }
+        echo json_encode([getmypid(), ini_get('max_execution_time')]);
+    """
+    args = ["--config", config, "--mode", "fork-per-request", "--requests-per-child", "0"]
+    with server(handler, options=args) as (port, _, root, _):
+        overlay = root / ".user.ini"
+        overlay.write_text("max_execution_time=2\n")
+        pid, limit = read(port)
+        assert limit == "2"
+        overlay.unlink()
+        assert read(port) == [pid, "1"]
+        time.sleep(1.3)
+        assert read(port) == [pid, "1"]
+        assert get(port, "/?slow", timeout=6)[0] == 500
+        assert "Maximum execution time" in (root / "server.log").read_text()
+        replacement, limit = read(port)
+        assert replacement != pid and limit == "1"
 
 
 def session_handler(directory, options):
@@ -186,6 +236,8 @@ def verify(in_process):
             malformed(directory, options)
             settings(directory, True, options)
             selection(directory, options)
+            lazy_globals(directory, options)
+            fork_execution_timer(directory)
             session_handler(directory, options)
             if not in_process:
                 settings(directory, False, [])

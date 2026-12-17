@@ -28,6 +28,11 @@ final class LaravelStore implements Store
         return $seconds > 0 ? Cache::set($key, $value, $seconds) : $this->forget($key);
     }
 
+    public function add($key, $value, $seconds)
+    {
+        return $seconds > 0 && Cache::add($key, $value, $seconds);
+    }
+
     public function putMany(array $values, $seconds)
     {
         $ok = true;

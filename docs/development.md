@@ -195,8 +195,9 @@ runs for pull requests, merge queues, pushes to `main` and `release/**`,
 version tags, manual dispatches and a weekly schedule on Monday at 03:17 UTC.
 It has read-only repository access. It never tags, publishes or deploys.
 
-- **Test suite** builds the source archive, runs formatting, Clippy, Rust tests,
-  PHP lifecycle and framework checks, then tests PHP ZTS and both store modes.
+- **Test suite** builds the source archive, runs formatting, Clippy with default
+  and all features, Rust tests, PHP lifecycle and framework checks, then tests
+  PHP ZTS and both store modes. Missing Laravel or Symfony fixtures fail this job.
   The two Magento tests need an isolated installation, MariaDB and OpenSearch.
   Run those separately using [the application guide](testing-real-applications.md).
 - **Docs build** renders the book with mdBook 0.5.4.
@@ -205,7 +206,8 @@ It has read-only repository access. It never tags, publishes or deploys.
   installer on loopback HTTPS as root and UID 10001 in separate Debian containers.
   It also checks a bad digest, an existing file, repeat installation, PHP startup,
   HEAD followed by GET, and shutdown. It verifies LMDB continuity through
-  RC1 → candidate → RC1 with a disposable database. It runs HTTP and Chromium
+  1.0.0 → candidate → 1.0.0 and RC1 → candidate → RC1 on separate disposable
+  databases. It runs HTTP and Chromium
   tests against the extracted binary and keeps the archive and checksum for 14 days.
 
 A version tag must match the Cargo workspace version, with an optional leading
@@ -228,10 +230,17 @@ NODE_PATH="$PWD/target/browser/node_modules" bash tests/ci/browser.sh target/ver
 ```
 
 The build downloads PHP and build dependencies. Rollback uses the pinned
-RC1 archive and SHA-256 from the existing download server. The installer
+1.0.0 and RC1 archives with independent SHA-256 checks. The installer
 checks run in containers with external networking disabled. The live installer
 stays untouched. After publishing, `bash website/tests/install.sh` without
-arguments separately tests the public download.
+arguments separately tests the public download. The weekly and extended
+jobs also check the public installer URL, version, digest and actual download
+against the latest stable GitHub release. Run this check locally with
+`python3 -B website/tests/published.py`.
+
+The same jobs run `tests/session_parity.py` against the candidate and a
+checksum-pinned FrankenPHP 1.12.7 binary. The comparison covers functional
+session behavior. The two binaries can bundle different PHP patch versions.
 
 The ZTS job also builds the experimental AMPHP feature into a separate
 target directory. It verifies the default build rejects that feature,

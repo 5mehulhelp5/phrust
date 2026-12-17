@@ -16,8 +16,10 @@ check the path and permissions. It forwards the same serialized configuration
 to the main, fallback and route zygotes. A zygote records its PID and defers
 opening the environments until a different PID first asks for data. This
 prevents an open environment or an active transaction from crossing a fork.
-Each process opens one environment per table. In-process worker recycling
-leaves the process-wide store alive.
+Each process opens one environment per table. A mutex serializes first use,
+and only a successful open populates the shared cell. A failed operation
+returns the error and allows the next call to retry. Once initialized, reads
+skip this mutex. In-process worker recycling leaves the process-wide store alive.
 
 ## Crossing the language boundary
 
@@ -50,6 +52,11 @@ for overflow, and retains the old expiry. A failed operation does not
 replace the previous value. Touch changes only the deadline in that same
 critical section. The cache and session tables have independent budgets.
 
+For `add`, PHP serializes the value before crossing into Rust. A live key
+aborts the mutation and returns false. An expired key counts as a miss.
+Serialization and application callbacks never run while a Rust lock or
+LMDB transaction is held.
+
 - `memory.rs` pairs a hash map with an ordered set of deadlines. Both share
   reference-counted keys. Replacing a key removes its previous deadline, so
   one hot key cannot build an unbounded history of expiry records.
@@ -63,9 +70,16 @@ critical section. The cache and session tables have independent budgets.
   One caller drains the pending writes into a synchronous transaction.
   Callers arriving during that commit form the next batch. Each caller
   receives its own result after commit, keeping session leases until the
-  write completes. When a batch exceeds map or transaction capacity, LMDB
-  aborts it and Phrust tries its members individually. Other errors fail
-  the batch. Counters, touch and deletes retain independent write
+  write completes. When the file size plus incoming bytes reaches the last
+  128 KiB of the map, writes that reclaim no expired entries test for 64 KiB
+  of working space. The allocation uses a 481-byte key outside the public
+  range. The transaction removes it before commit, so no reader sees the
+  probe. Cleanup can use this space. A full map aborts the transaction. Phrust tries to
+  commit expired-row cleanup separately, halving the cleanup limit until
+  a batch fits or even a single removal fails. If it reclaimed rows, it
+  retries the mutation once against a fresh snapshot. If the batch still
+  exceeds capacity, Phrust tries its members individually. Other errors fail
+  the batch. Add, counters, touch and deletes retain independent write
   transactions. The on-disk format and sync flags stay unchanged.
 - `locks.rs` extends exclusion for a single session beyond a single operation.
   The memory implementation waits on a condition variable. The LMDB

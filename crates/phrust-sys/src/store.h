@@ -7,6 +7,7 @@ enum { CACHE = 0, SESSION = 1, FRAMEWORK_SESSION = 2 };
 extern bool phrust_store_configured(void);
 extern int phrust_store_read(int scope, phrust_bytes key, phrust_bytes *out);
 extern int phrust_store_write(int scope, phrust_bytes key, phrust_bytes value, int64_t ttl);
+extern int phrust_store_add(phrust_bytes key, phrust_bytes value, int64_t ttl);
 extern int phrust_store_delete(int scope, phrust_bytes key);
 extern int phrust_store_validate(phrust_bytes key);
 extern int phrust_store_increment(phrust_bytes key, int64_t delta, int64_t ttl, int64_t *value);
@@ -161,7 +162,7 @@ static void phrust_get(INTERNAL_FUNCTION_PARAMETERS, int scope)
     RETURN_STR(value);
 }
 
-static void phrust_set(INTERNAL_FUNCTION_PARAMETERS, int scope)
+static void phrust_set(INTERNAL_FUNCTION_PARAMETERS, int scope, bool only_if_absent)
 {
     zend_string *key, *value;
     zend_long ttl = 0;
@@ -171,7 +172,9 @@ static void phrust_set(INTERNAL_FUNCTION_PARAMETERS, int scope)
         Z_PARAM_OPTIONAL
         Z_PARAM_LONG(ttl)
     ZEND_PARSE_PARAMETERS_END();
-    int result = phrust_store_write(scope, VIEW(key), VIEW(value), ttl);
+    int result = only_if_absent
+        ? phrust_store_add(VIEW(key), VIEW(value), ttl)
+        : phrust_store_write(scope, VIEW(key), VIEW(value), ttl);
     if (scope == FRAMEWORK_SESSION) {
         phrust_store_close(scope);
         phrust_framework_open = false;
@@ -194,10 +197,11 @@ static void phrust_delete(INTERNAL_FUNCTION_PARAMETERS, int scope)
 }
 
 PHP_FUNCTION(phrust_cache_get) { phrust_get(INTERNAL_FUNCTION_PARAM_PASSTHRU, CACHE); }
-PHP_FUNCTION(phrust_cache_set) { phrust_set(INTERNAL_FUNCTION_PARAM_PASSTHRU, CACHE); }
+PHP_FUNCTION(phrust_cache_set) { phrust_set(INTERNAL_FUNCTION_PARAM_PASSTHRU, CACHE, false); }
+PHP_FUNCTION(phrust_cache_add) { phrust_set(INTERNAL_FUNCTION_PARAM_PASSTHRU, CACHE, true); }
 PHP_FUNCTION(phrust_cache_delete) { phrust_delete(INTERNAL_FUNCTION_PARAM_PASSTHRU, CACHE); }
 PHP_FUNCTION(phrust_session_read) { phrust_get(INTERNAL_FUNCTION_PARAM_PASSTHRU, FRAMEWORK_SESSION); }
-PHP_FUNCTION(phrust_session_write) { phrust_set(INTERNAL_FUNCTION_PARAM_PASSTHRU, FRAMEWORK_SESSION); }
+PHP_FUNCTION(phrust_session_write) { phrust_set(INTERNAL_FUNCTION_PARAM_PASSTHRU, FRAMEWORK_SESSION, false); }
 PHP_FUNCTION(phrust_session_destroy) { phrust_delete(INTERNAL_FUNCTION_PARAM_PASSTHRU, FRAMEWORK_SESSION); }
 
 PHP_FUNCTION(phrust_session_close)

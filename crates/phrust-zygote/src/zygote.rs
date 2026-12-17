@@ -235,7 +235,7 @@ fn prepare_children(
 
     // Deliberate: the request stays open so children fork into a live, warm
     // interpreter. See docs/internals/fork-model.md.
-    request.leak();
+    request.prepare_fork()?;
     Ok(())
 }
 
@@ -380,9 +380,7 @@ fn spawn_child(listener: &UnixListener, config: &ZygoteConfig) -> Result<libc::p
     match unsafe { libc::fork() } {
         -1 => Err(ZygoteError::Fork(std::io::Error::last_os_error())),
         0 => {
-            // A child orphaned by its zygote can never receive another request,
-            // but would keep its copy of the warm heap alive indefinitely.
-            crate::process::die_with_zygote(zygote_pid);
+            crate::process::initialize_child(zygote_pid);
             let code = crate::child::serve(listener, config);
             // `_exit`, not `exit`: the child must not run atexit handlers or
             // PHP's module shutdown, which belong to the zygote.

@@ -10,6 +10,9 @@
 #include <Zend/zend_stream.h>
 #include <Zend/zend_signal.h>
 #include <Zend/zend_exceptions.h>
+#if PHP_VERSION_ID < 80500 && defined(ZEND_MAX_EXECUTION_TIMERS)
+#include <Zend/zend_max_execution_timer.h>
+#endif
 #include <ext/session/php_session.h>
 #include <ext/standard/php_fopen_wrappers.h>
 
@@ -47,6 +50,18 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_phrust_handle_request, 0, 1, _IS
     ZEND_ARG_TYPE_INFO(0, handler, IS_CALLABLE, 0)
 ZEND_END_ARG_INFO()
 
+/* Stop the countdown while waiting for work, retaining the configured
+ * limit. An expiration that already fired still belongs to this request. */
+static void phrust_pause_execution_timer(void)
+{
+    if (EG(timeout_seconds) > 0) {
+        if (zend_atomic_bool_load_ex(&EG(timed_out))) {
+            zend_timeout();
+        }
+        zend_unset_timeout();
+    }
+}
+
 static void phrust_worker_call(INTERNAL_FUNCTION_PARAMETERS, bool native)
 {
     zend_fcall_info fci;
@@ -64,17 +79,7 @@ static void phrust_worker_call(INTERNAL_FUNCTION_PARAMETERS, bool native)
         RETURN_THROWS();
     }
 
-    /* A worker runs inside one PHP request for its entire lifetime. A
-     * set_time_limit() in the last handler can otherwise expire while the
-     * queue is empty, failing the next handler or even graceful shutdown.
-     * Keep the configured limit and stop only the countdown while waiting.
-     * Both Zend calls must stay outside the Rust frames. */
-    if (EG(timeout_seconds) > 0) {
-        if (zend_atomic_bool_load_ex(&EG(timed_out))) {
-            zend_timeout();
-        }
-        zend_unset_timeout();
-    }
+    phrust_pause_execution_timer();
     int next = phrust_rs_worker_next_request(native);
     if (next == -2) {
         /* Failed SAPI activation. Rust has returned and this VM must exit. */
@@ -220,6 +225,7 @@ static const zend_function_entry phrust_functions[] = {
     PHP_FE(phrust_handle_native_request, arginfo_phrust_handle_request)
     PHP_FE(phrust_cache_get, arginfo_store_get)
     PHP_FE(phrust_cache_set, arginfo_store_set)
+    PHP_FE(phrust_cache_add, arginfo_store_set)
     PHP_FE(phrust_cache_delete, arginfo_store_delete)
     PHP_FE(phrust_cache_increment, arginfo_store_increment)
     PHP_FE(phrust_cache_touch, arginfo_store_touch)
@@ -410,12 +416,8 @@ static const char PHRUST_INI_DEFAULTS[] =
     "implicit_flush=1\n"
     "max_execution_time=0\n"
     "register_argc_argv=0\n"
-    /* Critical for worker mode. With JIT auto-globals (the default), the
-     * $_SERVER/$_GET/$_POST callbacks fire at *compile* time, so a script
-     * compiled during request 1 and reused for request 2 would keep request
-     * 1's superglobals forever. Turning JIT off makes
-     * zend_activate_auto_globals() rebuild them eagerly on every request,
-     * which is what php_hash_environment() is called for. */
+    /* Build all superglobals together. Warm requests also handle an
+     * explicit override that enables PHP's lazy initialization. */
     "auto_globals_jit=0\n";
 
 #include "ini_check.h"
@@ -476,6 +478,35 @@ int phrust_php_init(const char *ini_overrides, const char *ini_file, bool native
     zend_interrupt_function = phrust_interrupt;
 #endif
     return 0;
+}
+
+int phrust_php_prepare_fork(void)
+{
+    volatile int ok = 1;
+    zend_try {
+        phrust_pause_execution_timer();
+    } zend_catch {
+        ok = 0;
+    } zend_end_try();
+    return ok;
+}
+
+int phrust_php_after_fork(void)
+{
+    volatile int ok = 1;
+    /* A child inherits the timer ID, but the kernel timer belongs to the
+     * parent. Preboot forks inside an active VM, so preserve its bailout
+     * target and contain errors before returning to Rust. */
+    zend_try {
+#if PHP_VERSION_ID >= 80500
+        php_child_init();
+#elif defined(ZEND_MAX_EXECUTION_TIMERS)
+        zend_max_execution_timer_init();
+#endif
+    } zend_catch {
+        ok = 0;
+    } zend_end_try();
+    return ok;
 }
 
 void phrust_php_shutdown(void)
@@ -554,8 +585,22 @@ int phrust_request_startup(void)
 #define PHRUST_FATAL_ERRORS \
     (E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR)
 
+/* Only warm activations save per-directory overrides. The snapshot lives
+ * in the current PHP request arena, which is shared by all worker calls. */
+static _Thread_local HashTable *ri_user_ini;
+
+static void phrust_forget_user_ini(void)
+{
+    if (ri_user_ini) {
+        zend_array_destroy(ri_user_ini);
+        ri_user_ini = NULL;
+    }
+}
+
 int phrust_request_shutdown(void)
 {
+    /* Full shutdown restores the original PHP settings itself. */
+    phrust_forget_user_ini();
     /* Shutdown functions and destructors can fail after script execution.
      * PHP releases the last error strings but retains its numeric type. */
     php_request_shutdown(NULL);
@@ -564,7 +609,24 @@ int phrust_request_shutdown(void)
 
 static void phrust_sapi_activate(void)
 {
+    /* Mirror error_clear_last() before input parsing can report new errors.
+     * error_get_last() uses the message to detect a recorded error. */
     PG(last_error_type) = 0;
+    PG(last_error_lineno) = 0;
+    if (PG(last_error_message)) {
+        zend_string_release(PG(last_error_message));
+        PG(last_error_message) = NULL;
+    }
+    if (PG(last_error_file)) {
+        zend_string_release(PG(last_error_file));
+        PG(last_error_file) = NULL;
+    }
+#if PHP_VERSION_ID >= 80500
+    if (!Z_ISUNDEF(EG(last_fatal_error_backtrace))) {
+        zval_ptr_dtor(&EG(last_fatal_error_backtrace));
+        ZVAL_UNDEF(&EG(last_fatal_error_backtrace));
+    }
+#endif
     /* A HEAD response can set PHP_OUTPUT_DISABLED when PHP suppresses its
      * body. sapi_activate() resets the method but keeps the output flags.
      * Restore the per-request flags without rebuilding the warm output stack. */
@@ -586,39 +648,6 @@ static void phrust_sapi_activate(void)
      * explicitly would silently inherit it. */
     SG(sapi_headers).http_response_code = 200;
 }
-
-/* ------------------------------------------------------------------------ */
-/* .user.ini                                                                  */
-/*                                                                            */
-/* php-fpm reads .user.ini from the document root down to the script's own    */
-/* directory, with a closer file overriding one above it. Magento ships one   */
-/* setting memory_limit and max_execution_time, so an application's own       */
-/* limits silently did not apply under phrust.                                */
-/*                                                                            */
-/* PHP's own parser and activator are used rather than a reimplementation:    */
-/* php_parse_user_ini_file() decides what the file means and                  */
-/* php_ini_activate_config() decides which directives may be changed at this  */
-/* stage. Writing either by hand would be a second opinion about PHP's own    */
-/* semantics, and the wrong one eventually.                                   */
-/* ------------------------------------------------------------------------ */
-
-/* The directives the last request's .user.ini applied, so they can be put back
- * before the next one.
- *
- * Nothing else puts them back. zend_ini_deactivate() is what normally does it,
- * and it runs only inside php_request_shutdown(), which a reused child never
- * calls — so a directive applied for one directory stayed applied for every
- * later request that child served. A single hit on a directory carrying
- * auto_prepend_file would prepend that script to the whole site until the
- * child retired.
- *
- * Restoring by name rather than calling zend_ini_deactivate() is the point:
- * that reverts *every* modified entry, including an ini_set() a worker script
- * made once at boot, which it is entitled to keep. zend_restore_ini_entry()
- * looks the name up in EG(modified_ini_directives), so anything phrust did not
- * apply is left alone, and a name that is not modified is a harmless no-op. */
-static _Thread_local char **ri_user_ini_names;
-static _Thread_local size_t ri_user_ini_count;
 
 #if defined(ZTS) && PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80700
 /* PHP 8.4-8.6 walks registered threads' persistent resources at engine
@@ -656,13 +685,6 @@ void phrust_thread_reset(void)
     ts_free_thread();
     phrust_thread_start();
 #endif
-    /* php_request_shutdown already restored per-request directives. */
-    for (size_t i = 0; i < ri_user_ini_count; i++) {
-        free(ri_user_ini_names[i]);
-    }
-    free(ri_user_ini_names);
-    ri_user_ini_names = NULL;
-    ri_user_ini_count = 0;
     ri_cookies = NULL;
     ri_root = ri_script = ri_strings = NULL;
     ri_vars = NULL;
@@ -678,42 +700,51 @@ void phrust_thread_stop(void)
 #endif
 }
 
+/* .user.ini uses PHP's parser and activation rules. A warm request skips
+ * zend_ini_deactivate(), so undo its per-directory settings explicitly. */
 static void phrust_restore_user_ini(void)
 {
-    for (size_t i = 0; i < ri_user_ini_count; i++) {
-        zend_string *name =
-            zend_string_init(ri_user_ini_names[i], strlen(ri_user_ini_names[i]), 0);
-        zend_restore_ini_entry(name, ZEND_INI_STAGE_DEACTIVATE);
-        zend_string_release(name);
-        free(ri_user_ini_names[i]);
+    if (!ri_user_ini) {
+        return;
     }
-    free(ri_user_ini_names);
-    ri_user_ini_names = NULL;
-    ri_user_ini_count = 0;
+    zend_string *name;
+    zval *previous;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(ri_user_ini, name, previous) {
+        /* Zend's restore goes all the way back to PHP startup. Reapply a
+         * pre-existing worker override through its normal INI callback. */
+        zend_result restored = Z_TYPE_P(previous) == IS_NULL
+            ? zend_restore_ini_entry(name, ZEND_INI_STAGE_DEACTIVATE)
+            : zend_alter_ini_entry(name, Z_STR_P(previous), PHP_INI_PERDIR, PHP_INI_STAGE_HTACCESS);
+        if (restored == FAILURE) {
+            zend_error_noreturn(E_ERROR, "Phrust could not restore PHP directive %s", ZSTR_VAL(name));
+        }
+    } ZEND_HASH_FOREACH_END();
+    phrust_forget_user_ini();
 }
 
-/* Records the names in one parsed .user.ini. A directive named by both a file
- * and one closer to the script is recorded twice; restoring it twice is
- * harmless, because the first restore returns it to the value it had before
- * either file was applied and removes it from the modified set. */
+/* Save a directive once, before the first file in this directory chain
+ * overrides it. A null marker means PHP still held its startup value. */
 static void phrust_remember_user_ini(HashTable *parsed)
 {
     zend_string *key;
     ZEND_HASH_FOREACH_STR_KEY(parsed, key) {
-        if (key == NULL) {
+        if (!key || (ri_user_ini && zend_hash_exists(ri_user_ini, key))) {
             continue;
         }
-        char **grown =
-            realloc(ri_user_ini_names, (ri_user_ini_count + 1) * sizeof(char *));
-        if (grown == NULL) {
-            return;
+        zend_ini_entry *entry = zend_hash_find_ptr(EG(ini_directives), key);
+        if (!entry || !(entry->modifiable & PHP_INI_PERDIR)) {
+            continue;
         }
-        ri_user_ini_names = grown;
-        char *copy = strdup(ZSTR_VAL(key));
-        if (copy == NULL) {
-            return;
+        if (!ri_user_ini) {
+            ri_user_ini = zend_new_array(zend_hash_num_elements(parsed));
         }
-        ri_user_ini_names[ri_user_ini_count++] = copy;
+        zval previous;
+        if (entry->modified && entry->value) {
+            ZVAL_STR_COPY(&previous, entry->value);
+        } else {
+            ZVAL_NULL(&previous);
+        }
+        zend_hash_add_new(ri_user_ini, entry->name, &previous);
     } ZEND_HASH_FOREACH_END();
 }
 
@@ -769,8 +800,11 @@ static void phrust_activate_user_ini(const char *docroot, const char *script_pat
         HashTable parsed;
         zend_hash_init(&parsed, 8, NULL, config_zval_dtor, 1);
         if (php_parse_user_ini_file(path, PG(user_ini_filename), &parsed) == SUCCESS) {
+            /* During full request startup PHP owns the entire INI cycle. */
+            if (PG(modules_activated)) {
+                phrust_remember_user_ini(&parsed);
+            }
             php_ini_activate_config(&parsed, PHP_INI_PERDIR, PHP_INI_STAGE_HTACCESS);
-            phrust_remember_user_ini(&parsed);
         }
         zend_hash_destroy(&parsed);
 
@@ -919,6 +953,13 @@ static void phrust_refresh_superglobals(void)
     }
 
     php_hash_environment();
+    /* With auto_globals_jit enabled these callbacks are armed until PHP
+     * compiles a reference. A warm handler was already compiled at boot. */
+    if (PG(auto_globals_jit)) {
+        zend_is_auto_global_str(ZEND_STRL("_SERVER"));
+        zend_is_auto_global_str(ZEND_STRL("_ENV"));
+        zend_is_auto_global_str(ZEND_STRL("_REQUEST"));
+    }
 }
 
 int phrust_activate_request(void)
@@ -944,6 +985,12 @@ int phrust_activate_request(void)
         phrust_refresh_superglobals();
         if (PS(auto_start) && PS(session_status) == php_session_none) {
             ok = php_session_start() == SUCCESS;
+        }
+        /* Workers restart the timer in phrust_worker_call(). A forked
+         * script gets a fresh timer after applying its .user.ini. With
+         * a separate input timeout php_execute_script() does this itself. */
+        if (!phrust_dispatching && PG(max_input_time) == -1) {
+            zend_set_timeout(INI_INT("max_execution_time"), false);
         }
     } zend_catch {
         ok = 0;
@@ -1004,6 +1051,10 @@ int phrust_finish_request_output(void)
         }
         if (!SG(headers_sent)) {
             sapi_send_headers();
+        }
+        /* A reused fork-per-request child waits in Rust between scripts. */
+        if (!phrust_dispatching) {
+            phrust_pause_execution_timer();
         }
     } zend_catch {
         ok = 0;

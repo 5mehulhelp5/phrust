@@ -26,6 +26,34 @@ fn rejects_split_memory_pools_and_ambiguous_paths() {
 }
 
 #[test]
+fn add_only_replaces_expired_entries_and_preserves_a_winners_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let stores = [Backend::Memory, Backend::Lmdb].map(|b| Store::open(&config(b, &dir)).unwrap());
+    for store in &stores {
+        let c = &store.cache;
+        assert!(matches!(c.add(b"", b"value", 1), Err(Error::Key)));
+        assert!(matches!(c.add(b"k", b"value", -1), Err(Error::Ttl)));
+        assert!(matches!(
+            c.add(b"k", &vec![0; 1048577], 1),
+            Err(Error::Full)
+        ));
+        assert!(c.add(b"k", b"first", 1).unwrap());
+        assert!(!c.add(b"k", b"second", 0).unwrap());
+        assert_eq!(&*c.get(b"k").unwrap().unwrap(), b"first");
+        assert!(c.add(b"keep", b"", 0).unwrap());
+        assert!(!c.add(b"keep", b"x", 1).unwrap());
+    }
+    std::thread::sleep(Duration::from_millis(1050));
+    for store in &stores {
+        let c = &store.cache;
+        assert!(c.add(b"k", b"after", 0).unwrap());
+        assert_eq!(&*c.get(b"k").unwrap().unwrap(), b"after");
+        assert!(!c.add(b"keep", b"still here", 1).unwrap());
+        assert!(c.get(b"keep").unwrap().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn binary_values_expiry_and_independent_budgets() {
     let dir = tempfile::tempdir().unwrap();
     let stores = [Backend::Memory, Backend::Lmdb].map(|b| Store::open(&config(b, &dir)).unwrap());

@@ -28,6 +28,7 @@
 # Working on phrust
 
 - [Development](development.md)
+- [1.0.1 stability work](1.0.1.md)
 - [Testing against real applications](testing-real-applications.md)
 
 # Internals

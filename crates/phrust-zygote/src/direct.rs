@@ -402,16 +402,28 @@ pub(crate) fn read_request(
     // read as the next request. Repeating the same value says one thing and is
     // allowed (RFC 7230 §3.3.3); saying two things is refused.
     let mut declared: Option<&str> = None;
+    let mut expect_continue = false;
+    let mut close = false;
+    let mut persistent = version != "HTTP/1.0";
     for (name, value) in &headers {
-        if name != "content-length" {
-            continue;
-        }
-        match declared {
-            Some(first) if first == value => {}
-            Some(_) => return ReadOutcome::Reject(400),
-            None => declared = Some(value),
+        match name.as_str() {
+            "content-length" => match declared {
+                Some(first) if first == value => {}
+                Some(_) => return ReadOutcome::Reject(400),
+                None => declared = Some(value),
+            },
+            "expect" => expect_continue |= value.eq_ignore_ascii_case("100-continue"),
+            "connection" => {
+                // A close token wins across all fields, regardless of order.
+                for token in value.split(',').map(str::trim) {
+                    close |= token.eq_ignore_ascii_case("close");
+                    persistent |= token.eq_ignore_ascii_case("keep-alive");
+                }
+            }
+            _ => {}
         }
     }
+    let keep_alive = persistent && !close;
     let length = match declared {
         None => 0,
         Some(value) => {
@@ -429,6 +441,20 @@ pub(crate) fn read_request(
             }
         }
     };
+    // A client may wait for permission to upload. Check the length first so
+    // an oversized body only gets the final refusal.
+    if expect_continue
+        && version == "HTTP/1.1"
+        && reader.buffer().len() < length
+        && reader
+            .get_mut()
+            .stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .is_err()
+    {
+        return ReadOutcome::Disconnect;
+    }
+
     // The head is in. A body gets its own allowance, because a large upload
     // over a slow link is slow for an honest reason and the head budget would
     // cut it off.
@@ -438,18 +464,6 @@ pub(crate) fn read_request(
         // Declared a body and did not deliver it: the stream is unusable.
         return ended(reader);
     }
-
-    let keep_alive = match headers
-        .iter()
-        .find(|(name, _)| name == "connection")
-        .map(|(_, value)| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("close") => false,
-        Some("keep-alive") => true,
-        // HTTP/1.1 keeps the connection open unless told otherwise; 1.0 does not.
-        _ => version != "HTTP/1.0",
-    };
 
     // An absolute-form target — `GET http://host/path` — is one a server has to
     // accept (RFC 7230 §5.3.2), and only its path belongs to routing. The
@@ -511,7 +525,10 @@ pub(crate) fn write_response(
     keep_alive: bool,
     head: bool,
 ) -> std::io::Result<()> {
-    write_head(stream, status, headers, body.len() as u64, keep_alive)?;
+    // PHP suppresses output for HEAD, so an empty buffer tells us nothing
+    // about the corresponding GET length. Static files have a known size.
+    let length = (!head).then_some(body.len() as u64);
+    write_head(stream, status, headers, length, keep_alive)?;
     if !head && body_allowed(status) {
         stream.write_all(body)?;
     }
@@ -526,7 +543,7 @@ fn write_head(
     stream: &mut TcpStream,
     status: u16,
     headers: &[(String, String)],
-    length: u64,
+    length: Option<u64>,
     keep_alive: bool,
 ) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(256);
@@ -542,7 +559,9 @@ fn write_head(
         }
         out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
     }
-    if body_allowed(status) {
+    if body_allowed(status)
+        && let Some(length) = length
+    {
         out.extend_from_slice(format!("content-length: {length}\r\n").as_bytes());
     }
     out.extend_from_slice(if keep_alive {
@@ -604,12 +623,14 @@ pub(crate) fn serve_without_php(
                         "content-type".to_owned(),
                         phrust_routing::content_type(&path).to_owned(),
                     )];
-                    write_head(stream, 200, &headers, length, request.keep_alive).and_then(|()| {
-                        if !head && std::io::copy(&mut file.take(length), stream)? != length {
-                            return Err(std::io::ErrorKind::UnexpectedEof.into());
-                        }
-                        Ok(())
-                    })
+                    write_head(stream, 200, &headers, Some(length), request.keep_alive).and_then(
+                        |()| {
+                            if !head && std::io::copy(&mut file.take(length), stream)? != length {
+                                return Err(std::io::ErrorKind::UnexpectedEof.into());
+                            }
+                            Ok(())
+                        },
+                    )
                 }
                 Err(_) => {
                     write_response(stream, 404, &[], b"404 Not Found", request.keep_alive, head)
@@ -829,6 +850,54 @@ mod tests {
     fn connection_close_is_honoured() {
         let request = request(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
         assert!(!request.keep_alive);
+    }
+
+    #[test]
+    fn connection_tokens_are_combined_and_close_wins() {
+        assert!(!request(b"GET / HTTP/1.1\r\nConnection: TE, ClOsE\r\n\r\n").keep_alive);
+        assert!(
+            !request(b"GET / HTTP/1.1\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n")
+                .keep_alive
+        );
+        assert!(request(b"GET / HTTP/1.0\r\nConnection: TE, Keep-Alive\r\n\r\n").keep_alive);
+    }
+
+    #[test]
+    fn the_client_can_wait_for_continue_before_uploading() {
+        let (outcome, _) = serve(generous(), |mut client| {
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            client.write_all(
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nExpect: 100-Continue\r\n\r\n"
+            ).unwrap();
+            const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+            let mut answer = [0; CONTINUE.len()];
+            client.read_exact(&mut answer).unwrap();
+            assert_eq!(answer, CONTINUE);
+            client.write_all(b"data").unwrap();
+        });
+        let ReadOutcome::Request(request) = outcome else {
+            panic!("expected an upload, got {}", label(&outcome));
+        };
+        assert_eq!(request.body, b"data");
+    }
+
+    #[test]
+    fn oversized_upload_is_refused_before_sending_continue() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(
+            b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 999999999\r\nExpect: 100-continue\r\n\r\n"
+        ).unwrap();
+        let mut reader = BufReader::new(TimedStream::new(server));
+        assert!(matches!(
+            read_request(&mut reader, &generous()),
+            ReadOutcome::Reject(413)
+        ));
+        drop(reader);
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]

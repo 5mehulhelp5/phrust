@@ -111,7 +111,8 @@ function searchMarkdown(string $query): string
     $label = preg_replace('/[^\p{L}\p{N} ._-]/u', ' ', $query) ?? '';
     $text = '# Search results for: '.($query === '' ? 'Phrust' : $label)."\n\n";
     foreach (results(guides(), $query) as $entry) {
-        $text .= '## ['.$entry['title'].']('.ORIGIN.$entry['url'].'.md)'."\n\n".$entry['summary']."\n\n";
+        $text .= '## ['.$entry['title'].']('.ORIGIN.$entry['url'].'.md)'."\n\n".$entry['summary']."\n\n"
+            .'Canonical path `'.$entry['url'].'`'."\n\n";
     }
     return str_contains($text, '## [') ? $text : $text."No matching guides. Try fewer keywords or consult [the index](".ORIGIN."/llms.txt).\n";
 }

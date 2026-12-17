@@ -372,9 +372,9 @@ fn a_user_ini_does_not_leak_from_one_request_into_the_next() {
     // `fork-per-request` with `requests_per_child = 0`, because that is the
     // configuration where it bites: children are reused, so PHP's shutdown is
     // skipped, and each request still resolves its own script — so the walk
-    // finds a different .user.ini each time. Worker mode looks immune only
-    // because every request runs the one worker script, so the same file is
-    // re-applied every time.
+    // finds a different .user.ini each time. Workers also follow the resolved
+    // script for .user.ini while keeping their booted callback. The matching
+    // worker cases live in tests/request_format.py.
     //
     // `precision` is in the nested file and not in the one above it, which is
     // what makes the difference visible: `memory_limit` is in both, so it gets

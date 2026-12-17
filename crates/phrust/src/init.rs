@@ -8,6 +8,7 @@
 //! uses `request-cycle`, which asks nothing of the application and behaves like
 //! php-fpm — so the answer to "will my app run" is always yes.
 
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// A PHP application phrust knows how to configure.
@@ -165,15 +166,17 @@ pub fn render_config(app: Application, root: &Path) -> String {
 
     out.push_str("[server]\nlisten = \"127.0.0.1:8080\"\n\n");
     out.push_str(&format!(
-        "[php]\ndocroot = \"{}\"\nindex   = \"index.php\"\n",
-        docroot.display()
+        "[php]\ndocroot = {}\nindex   = \"index.php\"\n",
+        toml::Value::String(docroot.display().to_string())
     ));
 
     if let Some((relative, _)) = worker_recipe(app) {
-        out.push_str(&format!(
-            "# worker = \"{}\"\n",
-            root.join(relative).display()
-        ));
+        // TOML may encode a path containing a newline as a multiline string.
+        // Keep every line of the optional recipe inside the comment.
+        let worker = toml::Value::String(root.join(relative).display().to_string());
+        out.push_str("# worker = ");
+        out.push_str(&worker.to_string().replace('\n', "\n# "));
+        out.push('\n');
     }
 
     out.push_str(
@@ -284,12 +287,18 @@ pub fn run(root: Option<PathBuf>, force: bool) -> Result<(), String> {
 
     if let Some((relative, source)) = worker_recipe(app) {
         let worker_path = root.join(relative);
-        if worker_path.exists() && !force {
-            println!("  kept {} (already present)", worker_path.display());
-        } else {
-            std::fs::write(&worker_path, source)
-                .map_err(|error| format!("{}: {error}", worker_path.display()))?;
-            println!("  wrote {}", worker_path.display());
+        // --force applies only to phrust.toml. Create the recipe exclusively
+        // so an existing application script can never be truncated.
+        match std::fs::File::create_new(&worker_path) {
+            Ok(mut file) => {
+                file.write_all(source.as_bytes())
+                    .map_err(|error| format!("{}: {error}", worker_path.display()))?;
+                println!("  wrote {}", worker_path.display());
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                println!("  kept {} (already present)", worker_path.display());
+            }
+            Err(error) => return Err(format!("{}: {error}", worker_path.display())),
         }
     }
 
@@ -487,6 +496,49 @@ mod tests {
             magento.contains("no proven worker recipe"),
             "a framework with no recipe must say so:\n{magento}"
         );
+    }
+
+    #[test]
+    fn force_preserves_existing_recipes_and_quotes_generated_paths() {
+        for app in [Application::Laravel, Application::Symfony] {
+            let root = scratch(&format!("{}-paths", app.name())).join("site \"demo\" \\ 'x'");
+            touch(&root, "public/index.php");
+            if app == Application::Laravel {
+                touch(&root, "artisan");
+            } else {
+                touch(&root, "bin/console");
+                touch(&root, "src/Kernel.php");
+            }
+            let worker = root.join("public/phrust-worker.php");
+            std::fs::write(&worker, "<?php // customized").unwrap();
+            for force in [false, true] {
+                run(Some(root.clone()), force).unwrap();
+                assert_eq!(
+                    std::fs::read_to_string(&worker).unwrap(),
+                    "<?php // customized"
+                );
+                let config = std::fs::read_to_string(root.join("phrust.toml")).unwrap();
+                let enabled = config.replace("# worker = ", "worker = ");
+                let parsed: toml::Table = toml::from_str(&enabled).unwrap();
+                assert_eq!(
+                    parsed["php"]["docroot"].as_str(),
+                    root.join("public").to_str()
+                );
+                assert_eq!(parsed["php"]["worker"].as_str(), worker.to_str());
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_paths_leave_the_worker_commented_out() {
+        let root = Path::new("/srv/site\nsecond line");
+        let config = render_config(Application::Laravel, root);
+        let parsed: toml::Table = toml::from_str(&config).unwrap();
+        assert_eq!(
+            parsed["php"]["docroot"].as_str(),
+            root.join("public").to_str()
+        );
+        assert!(parsed["php"].get("worker").is_none());
     }
 
     #[test]

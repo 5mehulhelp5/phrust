@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phrust_master::{LocalWorkers, Pool, Site, Status};
-use phrust_php::{HttpRequest, Interpreter, WorkerThread};
+use phrust_php::{Interpreter, WorkerThread};
 use tokio::runtime::Runtime;
 
 use crate::config::Config;
@@ -45,17 +45,7 @@ impl Worker {
                     phrust_php::arm_worker_deadline(timeout);
                     pending.replace(Some(reply));
                     count.set(count.get().saturating_add(1));
-                    let http = HttpRequest {
-                        method: req.method,
-                        uri: req.uri,
-                        query: req.query,
-                        headers: req.headers,
-                        body: req.body,
-                        remote_addr: req.remote_addr,
-                        script_name: req.script_name,
-                        path_info: req.path_info,
-                    };
-                    http.into_worker_request(&handler, format).ok()
+                    phrust_zygote::worker_request(req, &handler, format).ok()
                 },
                 move |parts| {
                     if let Some(reply) = outgoing.take() {

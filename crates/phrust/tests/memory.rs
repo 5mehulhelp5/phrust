@@ -259,21 +259,29 @@ fn zygote_of(master: u32) -> Option<u32> {
     })
 }
 
-/// The zygote's PSS in kB, retrying briefly.
-///
-/// `/proc/<pid>/smaps_rollup` can read back empty for a process the kernel is
-/// mid-way through accounting, and under the load of a full test run that is
-/// frequent enough to matter.
-fn zygote_pss(master: u32) -> u64 {
-    for _ in 0..20 {
-        if let Some(pss) = zygote_of(master).and_then(memory_of).map(|(_, pss)| pss)
+/// Wait for both replacement children to be resident before measuring.
+/// A response can arrive while one child is still exiting. Comparing
+/// snapshots with different sets of sharers can move PSS by several MiB.
+fn zygote_pss(master: u32, zygote: u32) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let mut before = worker_pids_of(master);
+        std::thread::sleep(Duration::from_millis(25));
+        if before.len() != 3 || !before.contains(&zygote) {
+            continue;
+        }
+        let sample = memory_of(zygote);
+        let mut after = worker_pids_of(master);
+        before.sort_unstable();
+        after.sort_unstable();
+        if before == after
+            && let Some((_, pss)) = sample
             && pss > 0
         {
             return pss;
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
-    0
+    panic!("expected the original zygote and two stable children for a PSS sample");
 }
 
 /// PSS of the PHP heap and shared memory for the two-child reuse tests.
@@ -315,17 +323,17 @@ fn resident_pool_pss(master: u32) -> u64 {
 /// Measuring from the plateau is what makes the growth assertion mean what it
 /// says. Returns the last sample if it never settles, so a genuine unbounded
 /// leak still fails rather than looping.
-fn warm_until_stable(port: u16, master: u32) -> u64 {
+fn warm_until_stable(port: u16, master: u32, zygote: u32) -> u64 {
     const BATCH: usize = 200;
     const SETTLED_KB: u64 = 512;
     const GIVE_UP_AFTER: usize = 12;
 
-    let mut previous = zygote_pss(master);
+    let mut previous = zygote_pss(master, zygote);
     for _ in 0..GIVE_UP_AFTER {
         for _ in 0..BATCH {
-            let _ = get_rich(port);
+            assert!(get_rich(port).contains("pid="));
         }
-        let current = zygote_pss(master);
+        let current = zygote_pss(master, zygote);
         if current.abs_diff(previous) < SETTLED_KB {
             return current;
         }
@@ -353,14 +361,15 @@ fn fork_per_request_zygote_memory_is_stable() {
     // an earlier version of this test pass alone and fail in the suite. The
     // zygote never serves a request, so anything accumulating in the server
     // rather than in a short-lived child shows up there, and nothing else does.
-    let before = warm_until_stable(port, server.id());
+    let zygote = zygote_of(server.id()).expect("server must have a zygote");
+    let before = warm_until_stable(port, server.id(), zygote);
     let processes_before = worker_pids_of(server.id()).len();
 
     for _ in 0..SAMPLE {
-        let _ = get_rich(port);
+        assert!(get_rich(port).contains("pid="));
     }
 
-    let after = zygote_pss(server.id());
+    let after = zygote_pss(server.id(), zygote);
     let processes_after = worker_pids_of(server.id()).len();
 
     server.kill().ok();

@@ -1,6 +1,8 @@
 """Requires the Composer fixtures installed by tests/setup-apps.sh."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import tempfile
 
 from in_process import fetch, server
 from store import INI, MEMORY
@@ -17,6 +19,7 @@ while (phrust_handle_request(static function () {
     $miss = new stdClass();
     check(Phrust\Cache::get('unassigned', $miss) === $miss);
     check(Phrust\Cache::set('nil', null));
+    check(!Phrust\Cache::add('nil', 'replacement'));
     check(Phrust\Cache::remember('nil', 30, fn() => 5) === null);
     check(Phrust\Cache::remember('expensive', 30, fn() => 7) === 7);
     check(Phrust\Cache::set('counter', 10));
@@ -52,6 +55,7 @@ SYMFONY = r"""
 LARAVEL = r"""
     $repo = new Illuminate\Cache\Repository(new Phrust\LaravelStore());
     check($repo->put('laravel:key', 12, 300));
+    check(!$repo->add('laravel:key', 999, 300));
     check($repo->increment('laravel:key') === 13);
     check($repo->decrement('laravel:key', 3) === 10);
     check($repo->many(['laravel:key']) === ['laravel:key' => 10]);
@@ -80,8 +84,49 @@ def exercise(app, body):
         print(app, "adapter passed", flush=True)
 
 
+def concurrent_add(backend):
+    # Both requests serialize before either can write. A get-then-put
+    # implementation would let both callers report success.
+    php = r"""<?php
+    $loader = require ROOT . '/apps/laravel/vendor/autoload.php';
+    $loader->addPsr4('Phrust\\', ROOT . '/php/src');
+    final class Sample {
+        public function __construct(public string $id) {}
+        public function __serialize(): array {
+            touch(__DIR__ . '/arrived-' . $this->id);
+            $deadline = microtime(true) + 3;
+            while (count(glob(__DIR__ . '/arrived-*')) < 2) {
+                if (microtime(true) >= $deadline) throw new Exception('Second writer never arrived');
+                usleep(1000);
+            }
+            return ['id' => $this->id];
+        }
+    }
+    while (phrust_handle_request(static function () {
+        $repo = new Illuminate\Cache\Repository(new Phrust\LaravelStore());
+        echo json_encode(isset($_GET['id'])
+            ? $repo->add('sample', new Sample($_GET['id']), 60)
+            : $repo->get('sample')->id);
+    })) {}
+    """.replace('ROOT', json.dumps(str(ROOT)))
+    with tempfile.TemporaryDirectory() as directory:
+        config = MEMORY if backend == 'memory' else f'[store]\nbackend="lmdb"\npath="{directory}/data"\n'
+        with server(2, source=php, extra=config, in_process=backend == 'memory') as (_, port, _, _):
+            def request(path):
+                code, raw, _ = fetch(port, path)
+                assert code == 200, (code, raw)
+                return json.loads(raw)
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(request, ['/?id=one', '/?id=two']))
+            assert sorted(results) == [False, True], results
+            assert request('/') == ('one' if results[0] else 'two')
+            print(backend, 'concurrent Laravel add passed', flush=True)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O so assertions are active")
     exercise("symfony", SYMFONY)
     exercise("laravel", LARAVEL)
+    concurrent_add("memory")
+    concurrent_add("lmdb")

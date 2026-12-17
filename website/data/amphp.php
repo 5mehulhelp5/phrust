@@ -45,6 +45,7 @@ amphp_concurrency = 2
 TOML],
             '`children` counts PHP threads. `amphp_concurrency` limits active requests per thread from 1 to 32 and defaults to 1. Four workers with five slots can have 20 requests in flight. If every worker has a client pool of five connections, budget for up to 20 connections per service.',
             'AMPHP defaults to off. This example requires its scheduler. For a worker you can switch between both drivers, see `experiments/rc2/async/demo.php` and its `phrust.toml`.',
+            'The scheduler runs continuously inside one PHP request. Phrust sets `max_execution_time=0` for this driver after applying your settings. Use `server.request_timeout` for HTTP deadlines and give each outgoing operation a timeout. Avoid changing the PHP timer in a handler because it affects every slot.',
         ],
         'worker' => [
             'Write a request handler',

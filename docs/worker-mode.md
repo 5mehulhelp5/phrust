@@ -5,7 +5,9 @@ service. It is the only one of phrust's three models that does not rebuild your
 application on every request — and therefore the only one that can be faster
 than php-fpm rather than equal to it.
 
-Regular workers reset PHP session state for every request. See
+Regular workers reset PHP session state and clear the previous request's
+diagnostic before parsing the next request. `error_get_last()` returns
+`null` until the current request records its own error. See
 [shared cache and sessions](shared-store.md) for the optional Rust store,
 lock behavior and framework integration.
 
@@ -617,6 +619,11 @@ script does its own routing and needs no fallbacks. Setting both warns at
 startup and the fallback pool is not started.
 
 ## One worker per area
+
+Each route prefix must be unique. Phrust rejects identical prefixes at
+startup so that each configured pool can receive requests and has a unique
+metrics label. Nested prefixes are supported. `/rest` matches the bare
+path and its descendants, while `/rest/` requires the trailing slash.
 
 ```toml
 [php]

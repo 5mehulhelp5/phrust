@@ -116,6 +116,11 @@ extern "C" fn phrust_store_write(scope: c_int, key: Bytes, val: Bytes, ttl: i64)
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn phrust_store_add(key: Bytes, val: Bytes, ttl: i64) -> c_int {
+    run(|| Ok(current()?.cache.add(key.slice(), val.slice(), ttl)?.into()))
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn phrust_store_delete(scope: c_int, key: Bytes) -> c_int {
     run(|| Ok(access(scope, key.slice(), |table, k| table.delete(k))?.into()))
 }

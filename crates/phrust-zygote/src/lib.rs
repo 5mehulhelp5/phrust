@@ -17,6 +17,7 @@ pub const EXIT_REFUSED: i32 = 78;
 mod process;
 mod zygote;
 
+pub use child::worker_request;
 pub use isolation::Isolation;
 pub use process::{spawn_zygote, terminate_process_group};
 pub use zygote::{ZygoteConfig, ZygoteError, run, run_with_ini_file};

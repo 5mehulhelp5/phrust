@@ -103,7 +103,13 @@ def check_agents(base, *, through_proxy):
     tools = rpc('tools/list', **{'MCP-Protocol-Version': init['protocolVersion']})['result']['tools']
     assert {tool['name'] for tool in tools} == {'search_phrust', 'read_phrust'}
     result = rpc('tools/call', {'name': 'search_phrust', 'arguments': {'query': 'Laravel session'}})
-    assert result['result']['content'][0]['text'] in search.decode()
+    matches = result['result']['content'][0]['text']
+    assert matches in search.decode()
+    first = re.search(r'^Canonical path `([^`]+)`$', matches, re.M)
+    assert first
+    page = rpc('tools/call', {'name': 'read_phrust', 'arguments': {'path': first[1]}})
+    assert page['result']['content'][0]['text'].startswith('# ')
+    assert ORIGIN + first[1] + '.md)' in matches.split('Canonical path', 1)[0]
     result = rpc('tools/call', {'name': 'read_phrust', 'arguments': {'path': '/docs/workers'}})
     assert result['result']['content'][0]['text'].startswith('# Worker mode')
     assert rpc('tools/call', {'name': 'read_phrust', 'arguments': {'path': '/missing'}})['error']['code'] == -32602

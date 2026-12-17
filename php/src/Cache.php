@@ -41,11 +41,19 @@ final class Cache
         return \phrust_cache_get(self::key($key)) !== null;
     }
 
+    private static function encode(mixed $value): string
+    {
+        return is_int($value) ? (string) $value : 's' . serialize($value);
+    }
+
     public static function set(string $key, mixed $value, int $ttl = 300): bool
     {
-        $raw = is_int($value) ? (string) $value : 's' . serialize($value);
+        return \phrust_cache_set(self::key($key), self::encode($value), $ttl);
+    }
 
-        return \phrust_cache_set(self::key($key), $raw, $ttl);
+    public static function add(string $key, mixed $value, int $ttl = 300): bool
+    {
+        return \phrust_cache_add(self::key($key), self::encode($value), $ttl);
     }
 
     public static function increment(string $key, int $delta = 1, int $ttl = 300): int

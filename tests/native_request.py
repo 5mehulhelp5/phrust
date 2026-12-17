@@ -168,6 +168,58 @@ def release(local):
         assert fetch(port, '/')[:2] == (200, b'192M|next')
 
 
+def diagnostics(local):
+    script = r"""<?php
+    $count = 0;
+    $handler = static function (?Phrust\Request $input = null) use (&$count) {
+        $before = error_get_last();
+        if (isset($_GET['warn'])) {
+            @trigger_error($_GET['warn'], E_USER_WARNING);
+        }
+        echo json_encode([++$count, $before, error_get_last()]);
+    };
+    while (phrust_handle_request($handler)) {}
+    """
+    for mode in ('cgi', 'native'):
+        with server(1, source=script, extra=f'request_format="{mode}"', in_process=local) as (_, port, _, _):
+            for n, warning in enumerate(('first', None, 'second'), 1):
+                status, raw, _ = fetch(port, '/?warn=' + warning if warning else '/')
+                assert status == 200, raw
+                count, before, after = json.loads(raw)
+                assert count == n and before is None, raw
+                if warning:
+                    assert after['message'] == warning and after['type'] == 512, raw
+                else:
+                    assert after is None, raw
+
+
+def worker_ini(local):
+    script = r"""<?php
+    ini_set('memory_limit', '170M');
+    $handler = static function (?Phrust\Request $input = null) {
+        echo ini_get('memory_limit'), '|', ini_get('precision');
+    };
+    while (phrust_handle_request($handler)) {}
+    """
+    for mode in ('cgi', 'native'):
+        with server(1, source=script, extra=f'request_format="{mode}"', in_process=local,
+                    ini="memory_limit=192M\nprecision=9\n") as (_, port, _, root):
+            sub = root / 'sub'
+            sub.mkdir()
+            (sub / 'index.php').write_text('<?php')
+            outer, inner = root / '.user.ini', sub / '.user.ini'
+            assert fetch(port, '/')[:2] == (200, b'170M|9')
+            outer.write_text('memory_limit=160M\nprecision=8\n')
+            assert fetch(port, '/')[:2] == (200, b'160M|8')
+            inner.write_text('memory_limit=150M\n')
+            assert fetch(port, '/sub/index.php')[:2] == (200, b'150M|8')
+            assert fetch(port, '/')[:2] == (200, b'160M|8')
+            assert fetch(port, '/sub/index.php')[:2] == (200, b'150M|8')
+            outer.unlink()
+            inner.unlink()
+            assert fetch(port, '/sub/index.php')[:2] == (200, b'170M|9')
+
+
 def direct():
     with server(1, source=HANDLER, extra="direct=true", in_process=False) as (_, port, _, _):
         row = checked(port, '/direct?i=1', b'direct', {'X-Label': 'local'})
@@ -180,7 +232,7 @@ if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run with assertions enabled')
     for local in ([False] if '--process-only' in sys.argv else [True, False]):
-        for test in (lifecycle, alternate, release, sessions, parallel):
+        for test in (lifecycle, alternate, release, diagnostics, worker_ini, sessions, parallel):
             test(local)
             print('in-process' if local else 'process', test.__name__, 'passed', flush=True)
     direct()

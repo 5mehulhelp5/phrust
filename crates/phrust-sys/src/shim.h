@@ -12,6 +12,12 @@
  * Returns 0 on success, -1 on failure. */
 int phrust_php_init(const char *ini_overrides, const char *ini_file, bool native_requests);
 
+/* Pause PHP's execution timer before a warm zygote waits for children. */
+int phrust_php_prepare_fork(void);
+
+/* Reinitialize PHP in the child of a single-threaded zygote. */
+int phrust_php_after_fork(void);
+
 /* Stops the PHP engine. */
 void phrust_php_shutdown(void);
 

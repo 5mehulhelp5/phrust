@@ -54,6 +54,8 @@ unsafe extern "C" {
         ini_file: *const c_char,
         native_requests: bool,
     ) -> c_int;
+    fn phrust_php_prepare_fork() -> c_int;
+    fn phrust_php_after_fork() -> c_int;
     fn phrust_php_shutdown();
     fn phrust_php_zts() -> c_int;
     fn phrust_php_heap() -> usize;
@@ -217,6 +219,33 @@ pub fn init_with_ini_file(ini_overrides: &str, ini_file: Option<&Path>) -> Resul
     }
     if PHASE.get() == Phase::Stopped {
         return Err(SysError::Lifecycle);
+    }
+    Ok(())
+}
+
+/// Pause the open PHP request's timer when bootstrap has finished.
+pub fn prepare_fork() -> Result<(), SysError> {
+    require(Phase::Active)?;
+    // SAFETY: this thread has an active request and the shim catches bailouts.
+    if unsafe { phrust_php_prepare_fork() } == 0 {
+        return Err(SysError::Fatal);
+    }
+    Ok(())
+}
+
+/// Refresh PHP's process-local state in a freshly forked zygote child.
+/// The single-threaded parent may have left a PHP request open for reuse.
+pub fn after_fork() -> Result<(), SysError> {
+    if !matches!(PHASE.get(), Phase::Idle | Phase::Active) {
+        return Err(SysError::Lifecycle);
+    }
+    if !matches!(OWNER.get(), Some(Ok(id)) if *id == thread::current().id()) {
+        return Err(SysError::WrongThread);
+    }
+    // SAFETY: PHP is initialized and this is its owning thread. The shim
+    // preserves any active request's bailout target during initialization.
+    if unsafe { phrust_php_after_fork() } == 0 {
+        return Err(SysError::Init);
     }
     Ok(())
 }

@@ -34,6 +34,7 @@ pub(super) struct Disk {
     writer: Mutex<()>,
     pub grouped: AtomicU64,
     data_file: std::path::PathBuf,
+    map_size: usize,
 }
 
 fn timestamp(value: &[u8]) -> Result<u64> {
@@ -68,6 +69,7 @@ impl Disk {
             writer: Mutex::default(),
             grouped: AtomicU64::default(),
             data_file: path.join("data.mdb"),
+            map_size: limit,
         })
     }
 
@@ -165,9 +167,56 @@ impl Disk {
     }
 
     fn commit(&self, writes: &[Pending]) -> Result<()> {
-        let mut tx = self.env.begin_rw_txn()?;
-        let time = now();
-        self.expire(&mut tx, time, 32 * writes.len())?;
+        self.with_cleanup(32 * writes.len(), |tx, time, guard| {
+            self.write_batch(tx, time, writes)?;
+            if guard {
+                self.keep_headroom(tx, writes.iter().map(|w| w.bytes.len()).sum())?;
+            }
+            Ok(())
+        })
+    }
+
+    // At high water, check that LMDB can still allocate working pages for
+    // copy-on-write cleanup. A 481-byte key is outside the public namespace.
+    // Create and delete it in the same transaction, so it is never visible.
+    // A failed allocation aborts the pending write and preserves live rows.
+    fn keep_headroom(&self, tx: &mut RwTransaction<'_>, bytes: usize) -> Result<()> {
+        const GUARD: [u8; 481] = [0; 481];
+        static PAGES: [u8; 64 * 1024] = [0; 64 * 1024];
+        let threshold = self.map_size.saturating_sub(2 * PAGES.len() + bytes);
+        if self.file_size().is_some_and(|size| size < threshold as u64) {
+            return Ok(());
+        }
+        tx.put(self.records, &GUARD, &PAGES, WriteFlags::NO_OVERWRITE)?;
+        tx.del(self.records, &GUARD, None)?;
+        Ok(())
+    }
+
+    // At capacity even deleting rows needs copy-on-write pages. If the
+    // combined transaction cannot fit, commit a smaller cleanup separately
+    // and retry just the mutation against the new snapshot.
+    fn with_cleanup<T>(
+        &self,
+        limit: usize,
+        write: impl Fn(&mut RwTransaction<'_>, u64, bool) -> Result<T>,
+    ) -> Result<T> {
+        let attempt = |clean: bool| {
+            let mut tx = self.env.begin_rw_txn()?;
+            let time = now();
+            // Let cleanup use the headroom. Deleted pages may be available
+            // only after the current transaction and older readers finish.
+            let guard = clean && self.expire(&mut tx, time, limit)? == 0;
+            let result = write(&mut tx, time, guard)?;
+            tx.commit()?;
+            Ok(result)
+        };
+        match attempt(true) {
+            Err(Error::Lmdb(lmdb::Error::MapFull)) if self.cleanup(limit)? > 0 => attempt(false),
+            result => result,
+        }
+    }
+
+    fn write_batch(&self, tx: &mut RwTransaction<'_>, time: u64, writes: &[Pending]) -> Result<()> {
         for write in writes {
             let key = &write.key;
             let expires = super::expiry(time, write.ttl)?;
@@ -198,52 +247,64 @@ impl Disk {
             raw[..8].copy_from_slice(&expires.to_be_bytes());
             raw[8..].copy_from_slice(&write.bytes);
         }
-        tx.commit()?;
         Ok(())
     }
 
     pub fn change<T>(
         &self,
         key: &[u8],
-        f: impl FnOnce(Option<&Record>, u64) -> Result<(Option<Record>, T)>,
+        f: impl Fn(Option<&Record>, u64) -> Result<(Option<Record>, T)>,
     ) -> Result<T> {
-        let mut tx = self.env.begin_rw_txn()?;
-        let time = now();
-        self.expire(&mut tx, time, 32)?;
-        let old = self.lookup(&tx, key)?;
-        let (next, result) = f(old.as_ref().filter(|r| r.expires > time), time)?;
-        if let Some(record) = &old
-            && record.expires != u64::MAX
-        {
-            tx.del(self.deadlines, &encoded(record.expires, key), None)?;
-        }
-        if let Some(record) = next {
-            tx.put(
-                self.records,
-                &key,
-                &encoded(record.expires, &record.bytes),
-                WriteFlags::empty(),
-            )?;
-            if record.expires != u64::MAX {
+        self.with_cleanup(32, |tx, time, guard| {
+            let old = self.lookup(tx, key)?;
+            let (next, result) = f(old.as_ref().filter(|r| r.expires > time), time)?;
+            if let Some(record) = &old
+                && record.expires != u64::MAX
+            {
+                tx.del(self.deadlines, &encoded(record.expires, key), None)?;
+            }
+            if let Some(record) = next {
                 tx.put(
-                    self.deadlines,
-                    &encoded(record.expires, key),
-                    &[],
+                    self.records,
+                    &key,
+                    &encoded(record.expires, &record.bytes),
                     WriteFlags::empty(),
                 )?;
+                if record.expires != u64::MAX {
+                    tx.put(
+                        self.deadlines,
+                        &encoded(record.expires, key),
+                        &[],
+                        WriteFlags::empty(),
+                    )?;
+                }
+                if guard {
+                    self.keep_headroom(tx, record.bytes.len())?;
+                }
+            } else if old.is_some() {
+                tx.del(self.records, &key, None)?;
             }
-        } else if old.is_some() {
-            tx.del(self.records, &key, None)?;
-        }
-        tx.commit()?;
-        Ok(result)
+            Ok(result)
+        })
     }
 
     pub fn gc(&self) -> Result<usize> {
-        let mut tx = self.env.begin_rw_txn()?;
-        let n = self.expire(&mut tx, now(), 256)?;
-        tx.commit()?;
-        Ok(n)
+        self.cleanup(256)
+    }
+
+    fn cleanup(&self, mut limit: usize) -> Result<usize> {
+        loop {
+            let attempt = || {
+                let mut tx = self.env.begin_rw_txn()?;
+                let count = self.expire(&mut tx, now(), limit)?;
+                tx.commit()?;
+                Ok(count)
+            };
+            match attempt() {
+                Err(Error::Lmdb(lmdb::Error::MapFull)) if limit > 1 => limit /= 2,
+                result => return result,
+            }
+        }
     }
 
     pub fn clear(&self) -> Result<()> {
@@ -252,5 +313,76 @@ impl Disk {
         tx.clear_db(self.records)?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill_with_expired_rows(path: &Path) -> Disk {
+        let disk = Disk::open(path, 1 << 20).unwrap();
+        disk.set(b"live", b"keep", 0).unwrap();
+        // Simulate records that expired together after filling the map.
+        // Backdate the timestamps directly so the test needs no sleeps.
+        for i in 1u64.. {
+            let key = format!("foo{i}");
+            let insert = || -> Result<()> {
+                let mut tx = disk.env.begin_rw_txn()?;
+                tx.put(
+                    disk.deadlines,
+                    &encoded(i, key.as_bytes()),
+                    &[],
+                    WriteFlags::empty(),
+                )?;
+                tx.put(
+                    disk.records,
+                    &key,
+                    &encoded(i, &[0; 500]),
+                    WriteFlags::empty(),
+                )?;
+                tx.commit()?;
+                Ok(())
+            };
+            if let Err(e) = insert() {
+                assert!(matches!(e, Error::Lmdb(lmdb::Error::MapFull)), "{e}");
+                break;
+            }
+        }
+        disk
+    }
+
+    #[test]
+    fn expired_full_map_recovers_without_clearing_live_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = fill_with_expired_rows(dir.path());
+        disk.set(b"new", b"ok", 60).unwrap();
+        drop(disk);
+        let disk = Disk::open(dir.path(), 1 << 20).unwrap();
+        assert_eq!(&*disk.get(b"new").unwrap().unwrap(), b"ok");
+        assert_eq!(&*disk.get(b"live").unwrap().unwrap(), b"keep");
+    }
+
+    #[test]
+    fn full_map_retries_an_increment_once_without_changing_live_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = fill_with_expired_rows(dir.path());
+        let cache = crate::Table {
+            data: crate::Data::Disk(disk),
+            limit: 1 << 20,
+            evict: false,
+            rejected: AtomicU64::default(),
+        };
+        assert_eq!(cache.increment(b"counter", 1, 0).unwrap(), 1);
+        assert_eq!(&*cache.get(b"counter").unwrap().unwrap(), b"1");
+        assert_eq!(&*cache.get(b"live").unwrap().unwrap(), b"keep");
+    }
+
+    #[test]
+    fn gc_can_make_progress_at_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = fill_with_expired_rows(dir.path());
+        assert!(disk.gc().unwrap() > 0);
+        assert_eq!(&*disk.get(b"live").unwrap().unwrap(), b"keep");
     }
 }

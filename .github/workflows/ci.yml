@@ -66,12 +66,17 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work phrust-dev:ci bash -ec '
             cargo fmt --all -- --check
             cargo clippy --locked --workspace --all-targets -- -D warnings
+            cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           '
 
       - name: Install Symfony and Laravel fixtures
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e COMPOSER_ALLOW_SUPERUSER=1 \
             phrust-dev:ci bash tests/setup-apps.sh
+          test -f apps/laravel/artisan
+          test -f apps/symfony/public/index.php
+          test -f apps/laravel/vendor/autoload.php
+          test -f apps/symfony/vendor/autoload.php
 
       # The pool-growth test is skipped here and run alone below. It measures a
       # PSS plateau against a 512 kB ceiling over 800 requests, which a
@@ -176,8 +181,24 @@ jobs:
       - name: Build Linux x86-64 package with embedded PHP
         run: bash website/deploy/build-release.sh
 
-      - name: Verify install, HTTP behavior and RC1 rollback
+      - name: Verify install, HTTP behavior and rollback to 1.0.0 and RC1
         run: bash tests/ci/verify-package.sh
+
+      - name: Compare session lifecycle with a pinned FrankenPHP build
+        if: github.event_name == 'schedule' || inputs.extended
+        run: |
+          export FRANKENPHP="$RUNNER_TEMP/frankenphp"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 120 \
+            https://github.com/php/frankenphp/releases/download/v1.12.7/frankenphp-linux-x86_64 \
+            -o "$FRANKENPHP"
+          echo "82c2bb1576c8e472d28e8c03e2bed37dccb626e231c382330e677d7d165979ae  $FRANKENPHP" | sha256sum -c -
+          chmod +x "$FRANKENPHP"
+          "$FRANKENPHP" version
+          python3 -B tests/session_parity.py target/verified/candidate/phrust
+
+      - name: Check published installer against the latest GitHub release
+        if: github.event_name == 'schedule' || inputs.extended
+        run: python3 -B website/tests/published.py
 
       - name: Install Chromium for website tests
         run: |

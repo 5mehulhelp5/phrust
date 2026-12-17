@@ -79,12 +79,19 @@ For several hosts, keep a networked service such as Redis.
 - Each table defaults to 64 MiB. Memory charges the key and value lengths
   plus 192 bytes per record. Heap capacity, allocator overhead, temporary
   copies and PHP variables are additional. Process RSS can exceed this budget. LMDB uses the specified map size including pages, metadata,
-  indexes and copy-on-write space. Leave headroom for transactions.
+  indexes and copy-on-write space. Near the limit, Phrust checks for 64 KiB
+  of working space before accepting a write that reclaims no expired records.
+  Cleanup needs room to update both indexes. On small or fragmented maps
+  writes can therefore fail before the configured size is reached. Leave
+  headroom for transactions and monitor rejected writes.
 - The memory backend uses a hash table with a sorted expiration index. LMDB
   stores the expiry and payload together and updates a separate sorted index
   in the same transaction. Expired values are invisible to readers. Each
   normal write can reclaim up to 32 expired records, and a session GC call
-  handles up to 256. Idle stores can retain expired bytes until later writes.
+  handles up to 256. When a full map blocks a write, Phrust attempts a
+  separate cleanup, halving the batch if necessary. After reclaiming entries
+  it retries the write once. This still needs space for a small transaction.
+  Idle stores can retain expired bytes until later writes.
 - By default full tables reject writes. Live entries stay intact. Monitor the server
   log for `phrust store:` errors and check cache return values. Increase
   capacity or remove stale cache data before retrying. Cache clear never
@@ -135,7 +142,8 @@ Keep the same cookie, serialization and handler settings across workers.
    Ordinary request-cycle shutdown uses PHP's native teardown.
 
 In process mode the master checks the LMDB directory at startup. Each child
-opens its own environments on first use after fork. Do not access the store
+opens its own environments on first use after fork. If that first open fails,
+the next operation retries it. Do not access the store
 from the zygote's boot script or before a preboot worker has forked. Leave
 `session.auto_start` off in those modes. Memory mode requires
 `pool.in_process = true` so processes cannot silently diverge.
@@ -150,10 +158,16 @@ if (!phrust_cache_set('homepage', $html, 30)) {
     error_log('Cache write failed');
 }
 $html = phrust_cache_get('homepage'); // null on miss
+$inserted = phrust_cache_add('first-visitor', $visitorId, 60);
 $visits = phrust_cache_increment('visits', 1, 60);
 phrust_cache_touch('homepage', 60); // atomically update the remaining lifetime
 phrust_cache_delete('homepage');
 ```
+
+`phrust_cache_add` and `Phrust\Cache::add` insert only if the key is missing
+or expired. The check and the write share one memory lock or LMDB transaction.
+For a live key, the existing value and expiration remain unchanged. The call
+returns false on a conflict or a write failure. A stored null counts as present.
 
 Increment is atomic and starts at zero on a miss. Existing counters keep
 their original expiration. A non-integer, overflow or unavailable store raises
@@ -229,6 +243,11 @@ configuration, and restart the workers. Laravel's driver only requires
 destroy releases the lease, and Phrust releases an outstanding lease when a
 request ends early. The adapter implements the cache store contract. Laravel
 distributed locks require a different driver.
+
+Pass a positive TTL to Laravel's `Cache::add('key', $value, 60)` to use the
+atomic insert. Laravel 13 bypasses the store's add method when the TTL is
+omitted. For an indefinite atomic insert use `Phrust\Cache::add('key', $value, 0)`.
+Upgrade both the runtime and adapter before using this operation.
 
 The native PHP functions are available inside Phrust. Use a separate CLI
 configuration for Artisan, Symfony console commands and queue processes that

@@ -634,6 +634,7 @@ impl Config {
                 return Err("in-process mode supports one worker pool. Remove pool.route and fallback_children".into());
             }
         }
+        let mut prefixes = std::collections::HashSet::new();
         for route in &self.pool.route {
             // A prefix is matched against the request path, and every request
             // path starts with '/'. One that cannot match anything is a typo,
@@ -643,6 +644,11 @@ impl Config {
                     "pool.route prefix \"{}\" must start with '/'",
                     route.prefix
                 ));
+            }
+            // Equal prefixes shadow a whole worker pool and duplicate its
+            // Prometheus labels. A trailing slash changes routing semantics.
+            if !prefixes.insert(&route.prefix) {
+                return Err(format!("duplicate pool.route prefix {:?}", route.prefix));
             }
         }
         Ok(())
@@ -968,6 +974,33 @@ mod tests {
         assert!(
             error.contains("rest/"),
             "the error must name the prefix: {error}"
+        );
+    }
+
+    #[test]
+    fn route_prefixes_must_be_unique_but_may_overlap() {
+        let config = r#"
+            [php]
+            docroot = "/app"
+            worker = "/app/worker.php"
+            [pool]
+            mode = "worker"
+            [[pool.route]]
+            prefix = "/api"
+            worker = "/app/api.php"
+            [[pool.route]]
+            prefix = "/api/"
+            worker = "/app/other.php"
+            [[pool.route]]
+            prefix = "/api/orders"
+            worker = "/app/orders.php"
+        "#;
+        Config::parse(config).expect("distinct prefixes are valid");
+        let error = Config::parse(&config.replace("/api/orders", "/api"))
+            .expect_err("the last route would shadow the first");
+        assert!(
+            error.contains("duplicate pool.route prefix \"/api\""),
+            "{error}"
         );
     }
 

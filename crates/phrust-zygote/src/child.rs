@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::rc::Rc;
 
 use phrust_proto::{Frame, HEADER_LEN, PhpRequest, decode, encode, encode_response, payload_len};
@@ -91,6 +92,7 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
     let keep = Rc::clone(&alive);
     let outgoing = Rc::clone(&held);
     let keep_out = Rc::clone(&alive);
+    let completed = Rc::clone(&served);
     let head = Rc::new(Cell::new(false));
     let head_out = head.clone();
     let mut fork_here = crate::preboot::Once::new(config.preboot);
@@ -259,7 +261,8 @@ fn serve_worker_direct(addr: std::net::SocketAddr, config: &ZygoteConfig) -> i32
             let Some((_, writer, _)) = borrowed.as_mut() else {
                 return;
             };
-            let keep_alive = keep_out.get() && !parts.failed && !parts.recycle;
+            let exiting = parts.failed || parts.recycle || (limit != 0 && completed.get() >= limit);
+            let keep_alive = keep_out.get() && !exiting;
             if crate::direct::write_response(
                 writer,
                 parts.status,
@@ -376,9 +379,7 @@ fn serve_worker(listener: &UnixListener, config: &ZygoteConfig) -> i32 {
                     Some(request) => {
                         deadline = Some(Watchdog::arm(timeout));
                         counter.set(counter.get() + 1);
-                        return http_request(request)
-                            .into_worker_request(&handler, format)
-                            .ok();
+                        return worker_request(request, &handler, format).ok();
                     }
                     // This client is finished; wait for the next one. The
                     // application stays booted throughout.
@@ -471,6 +472,25 @@ fn resolve_script(request: &PhpRequest, config: &ZygoteConfig) -> Option<std::pa
             .map(|_| script),
         None => None,
     }
+}
+
+/// Build the same request for process workers and in-process PHP threads.
+///
+/// The worker script boots the application. The script selected by the
+/// master determines SCRIPT_FILENAME, DOCUMENT_ROOT and the .user.ini walk.
+/// Only single-handler mode sends an empty script filename.
+pub fn worker_request(
+    mut request: PhpRequest,
+    handler: &Path,
+    format: phrust_php::RequestFormat,
+) -> Result<phrust_php::WorkerRequest, phrust_php::PhpError> {
+    let filename = std::mem::take(&mut request.script_filename);
+    let script = if filename.is_empty() {
+        handler
+    } else {
+        Path::new(&filename)
+    };
+    http_request(request).into_worker_request(script, format)
 }
 
 /// The wire request as the PHP layer wants it.

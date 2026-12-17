@@ -61,13 +61,16 @@ pub fn spawn_zygote(
     command.spawn()
 }
 
-/// Arranges for a freshly forked child to die with the zygote.
-///
-/// Called in the child immediately after `fork`, because the parent-death
-/// signal is cleared by `fork` and must be re-established.
-pub(crate) fn die_with_zygote(zygote: u32) {
+/// Restore the parent-death signal and PHP's process-specific state before
+/// the child serves traffic. A fork clears the signal and POSIX timers.
+pub(crate) fn initialize_child(zygote: u32) {
     // SAFETY: called in a freshly forked child, before anything else runs.
     let _ = unsafe { die_with_parent(zygote) };
+    if let Err(error) = phrust_php::after_fork() {
+        eprintln!("phrust child: PHP initialization after fork failed: {error}");
+        // SAFETY: leave the zygote's inherited shutdown handlers untouched.
+        unsafe { libc::_exit(1) }
+    }
 }
 
 /// Kills a process group, used to clean up a dead zygote's forked children.

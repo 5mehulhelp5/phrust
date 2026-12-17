@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Clear stale PHP diagnostics between warm requests, rebuild lazy globals
+  and restore bootstrap settings after per-directory overrides.
+- Keep existing worker scripts during `phrust init --force` and quote paths
+  in generated configuration.
+- Add atomic cache insertion for memory, LMDB and TTL-bound Laravel adds.
+  Retry failed first opens and reclaim expired LMDB rows under pressure.
+- Resolve worker request metadata from the public script and reject duplicate
+  route prefixes. Restart after switching a document-root symlink.
+- Correct direct HTTP handling for HEAD, 100 Continue and connection closure.
+- Reinitialize PHP timers after fork and apply a fresh time limit to active
+  work in reused children.
+- Keep the experimental AMPHP scheduler alive across idle periods when a PHP
+  execution timer is configured.
+
+See the [1.0.1 review and verification notes](docs/1.0.1.md).
+
 ## 1.0.0 (2026-12-17)
 
 - Verify the packaged Linux binary in CI with HTTPS installer, rollback,

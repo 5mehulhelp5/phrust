@@ -126,7 +126,11 @@ The settings apply to every pool, including route and fallback pools.
 Restart Phrust to pick up changes. These settings are prepared at startup
 and reused across requests. At request time, [`.user.ini`](#userini) and PHP
 code can still change directives that PHP permits at those stages.
-Keep `auto_globals_jit=0` for warm workers so PHP rebuilds request globals.
+
+The default `auto_globals_jit=0` builds PHP's superglobals together. With
+`auto_globals_jit=1`, warm workers explicitly initialize `$_SERVER`, `$_ENV`
+and `$_REQUEST` for each call because the handler was compiled at boot.
+PHP's `variables_order` and `request_order` still control their contents.
 
 ### Typed values
 
@@ -156,6 +160,15 @@ they accept. Check `ini_get('memory_limit')` or another setting in the
 served application to confirm its effective value.
 
 ## `[routing]` — the one worth thinking about
+
+The server resolves the configured document root to an absolute path at
+startup. If your deployment switches the root symlink to a new release,
+restart Phrust so the worker and the public scripts use the same release.
+
+With a document root, the selected public script determines `SCRIPT_FILENAME`,
+`DOCUMENT_ROOT` and the directories searched for `.user.ini`. A worker can
+boot from a different directory. Its own `__FILE__` still identifies that
+bootstrap script.
 
 ### `discover`
 
@@ -290,6 +303,12 @@ it reports the ini's `memory_limit` where php-fpm reports the store's.
 PHP's own parser and activator do the work, so which directives may be changed
 at this stage is PHP's decision rather than phrust's.
 
+Warm workers remember the value each directive had before the first
+`.user.ini` in the directory chain changed it. For example, if PHP starts
+at `192M`, the worker sets `memory_limit` to `170M` at boot and a directory
+sets it to `160M`, the next request outside that directory gets `170M`.
+Changes made with `ini_set()` to unrelated settings can persist across calls.
+
 **No caching yet.** PHP caches these files for `user_ini.cache_ttl` seconds;
 phrust re-reads them per request, which is a `stat` and a small read on the hot
 path. Set `user_ini.filename=` (empty) to turn the feature off entirely if that
@@ -303,6 +322,12 @@ blocked I/O in process-isolated pools. On expiry the kernel kills that child. Th
 502, and direct mode closes the socket. The zygote replaces the child.
 The server never retries the request. An application may already have committed
 changes. Set this above legitimate request durations including cleanup.
+
+PHP's `max_execution_time` applies independently. In `fork-per-request`
+mode the zygote pauses PHP's timer after bootstrap. Each child starts a
+fresh execution timer using the effective PHP settings for that script,
+including any `.user.ini` overrides. Idle time between requests on a reused
+child does not count towards the next script's limit.
 
 With `pool.in_process = true`, the timeout starts when a PHP thread claims
 the request from the [shared queue](worker-mode.md#in-process-workers).

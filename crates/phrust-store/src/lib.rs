@@ -8,7 +8,7 @@ mod memory;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use locks::Lease;
@@ -26,6 +26,8 @@ pub enum Error {
     Ttl,
     #[error("store capacity exceeded")]
     Full,
+    #[error("cache key already exists")]
+    Occupied,
     #[error("invalid or overflowing integer")]
     Counter,
     #[error("session lock timed out")]
@@ -152,10 +154,30 @@ impl Store {
 struct Runtime {
     config: Config,
     parent: Option<u32>,
-    store: OnceLock<Result<Store>>,
+    store: OnceLock<Store>,
+    opening: Mutex<()>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+impl Runtime {
+    fn current(&self) -> Result<&Store> {
+        if self.parent == Some(std::process::id()) {
+            return Err(Error::BeforeFork);
+        }
+        if let Some(store) = self.store.get() {
+            return Ok(store);
+        }
+        // LMDB forbids opening the same environment twice in a process.
+        // Serialize first access, but leave the cell empty on a transient error.
+        let _opening = self.opening.lock().map_err(|_| Error::Corrupt)?;
+        if let Some(store) = self.store.get() {
+            return Ok(store);
+        }
+        let store = Store::open(&self.config)?;
+        Ok(self.store.get_or_init(|| store))
+    }
+}
 
 /// Never inherit LMDB handles across fork. The master verifies the directory
 /// separately, and each child opens its own environments on first use.
@@ -165,10 +187,10 @@ pub fn install(config: Config, in_process: bool) -> Result<()> {
         config,
         parent: (!in_process).then(std::process::id),
         store: OnceLock::new(),
+        opening: Mutex::new(()),
     };
     if in_process {
-        let store = Store::open(&runtime.config)?;
-        let _ = runtime.store.set(Ok(store));
+        runtime.current()?;
     }
     RUNTIME
         .set(runtime)
@@ -181,14 +203,41 @@ pub fn configured() -> bool {
 }
 
 pub fn current() -> Result<&'static Store> {
-    let rt = RUNTIME.get().ok_or(Error::Disabled)?;
-    if rt.parent == Some(std::process::id()) {
-        return Err(Error::BeforeFork);
-    }
-    rt.store
-        .get_or_init(|| Store::open(&rt.config))
-        .as_ref()
-        .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))
+    RUNTIME.get().ok_or(Error::Disabled)?.current()
+}
+
+#[test]
+fn worker_retries_a_failed_first_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("sessions");
+    std::fs::write(&sessions, []).unwrap();
+    let runtime = Runtime {
+        config: Config {
+            backend: Backend::Lmdb,
+            path: Some(dir.path().into()),
+            cache_mib: 1,
+            cache_eviction: Eviction::Reject,
+            session_mib: 1,
+            lock_timeout_ms: 10,
+        },
+        parent: Some(0), // Simulate a child with a different PID.
+        store: OnceLock::new(),
+        opening: Mutex::new(()),
+    };
+    assert!(matches!(runtime.current(), Err(Error::Io(_))));
+    std::fs::remove_file(sessions).unwrap();
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                let store = runtime.current().unwrap();
+                store.sessions.increment(b"opened", 1, 0).unwrap();
+            });
+        }
+    });
+    let store = runtime.current().unwrap();
+    assert_eq!(&*store.sessions.get(b"opened").unwrap().unwrap(), b"4");
 }
 
 /// Snapshot without opening any additional LMDB environment. In a process
@@ -204,7 +253,7 @@ pub struct Usage {
 
 pub fn usage() -> Option<[Usage; 2]> {
     let rt = RUNTIME.get()?;
-    let store = rt.store.get().and_then(|store| store.as_ref().ok());
+    let store = rt.store.get();
     let snapshot = |name, mib, table: Option<&Table>| {
         let mut data = Usage {
             name,
@@ -297,7 +346,7 @@ impl Table {
     fn change<T>(
         &self,
         key: &[u8],
-        f: impl FnOnce(Option<&Record>, u64) -> Result<(Option<Record>, T)>,
+        f: impl Fn(Option<&Record>, u64) -> Result<(Option<Record>, T)>,
     ) -> Result<T> {
         check_key(key)?;
         match &self.data {
@@ -308,11 +357,36 @@ impl Table {
 
     /// TTL in seconds. Zero keeps a cache entry until explicitly removed.
     pub fn set(&self, key: &[u8], bytes: &[u8], ttl: i64) -> Result<()> {
-        self.write(key, bytes, ttl).inspect_err(|error| {
-            if matches!(error, Error::Full | Error::Lmdb(lmdb::Error::MapFull)) {
-                self.rejected.fetch_add(1, Relaxed);
+        self.write(key, bytes, ttl)
+            .inspect_err(|e| self.count_rejection(e))
+    }
+
+    fn count_rejection(&self, error: &Error) {
+        if matches!(error, Error::Full | Error::Lmdb(lmdb::Error::MapFull)) {
+            self.rejected.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Insert only on a miss. Abort the mutation on a hit so even a full
+    /// LMDB map needs no space to rewrite the existing value or its deadline.
+    pub fn add(&self, key: &[u8], bytes: &[u8], ttl: i64) -> Result<bool> {
+        let result = self.change(key, |old, time| {
+            if old.is_some() {
+                return Err(Error::Occupied);
             }
-        })
+            if bytes.len() > self.limit {
+                return Err(Error::Full);
+            }
+            let record = Record {
+                expires: expiry(time, ttl)?,
+                bytes: bytes.into(),
+            };
+            Ok((Some(record), true))
+        });
+        match result {
+            Err(Error::Occupied) => Ok(false),
+            other => other.inspect_err(|e| self.count_rejection(e)),
+        }
     }
 
     fn write(&self, key: &[u8], bytes: &[u8], ttl: i64) -> Result<()> {

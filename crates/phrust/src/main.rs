@@ -440,7 +440,15 @@ fn serve(settings: Config) {
     }
     let listen = settings.server.listen;
     let boot = settings.php.boot.clone();
-    let docroot = settings.php.docroot.clone();
+    // Fallback scripts are joined directly onto the document root. Give the
+    // master and every worker the same absolute base for script metadata and
+    // .user.ini, even when the configuration uses a relative root.
+    let docroot = settings.php.docroot.as_ref().map(|root| {
+        root.canonicalize().unwrap_or_else(|error| {
+            eprintln!("cannot resolve document root '{}': {error}", root.display());
+            std::process::exit(2);
+        })
+    });
     let index = settings.php.index.clone();
     let children = settings.pool.children;
     let requests_per_child = settings.pool.requests_per_child();

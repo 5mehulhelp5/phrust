@@ -52,8 +52,8 @@ impl Interpreter {
 
     /// Begins a PHP request.
     ///
-    /// The returned guard ends the request when dropped, unless [`Request::leak`]
-    /// is called first.
+    /// Dropping the guard ends the request. [`Request::prepare_fork`] and
+    /// [`Request::leak`] explicitly keep it open.
     pub fn begin_request(&self) -> Result<Request<'_>, PhpError> {
         phrust_sys::request_startup()?;
         // Discard anything the engine emitted during startup.
@@ -81,11 +81,15 @@ impl Request<'_> {
         execute_in_current_request(path)
     }
 
+    /// Leave the booted application open and pause PHP's timer while the
+    /// zygote supervises children. Each child starts a fresh request budget.
+    pub fn prepare_fork(self) -> Result<(), PhpError> {
+        phrust_sys::prepare_fork()?;
+        self.leak();
+        Ok(())
+    }
+
     /// Keeps the PHP request open after this guard goes away.
-    ///
-    /// The zygote uses this deliberately: the request started to run the boot
-    /// script must stay open so that forked children inherit a live, warm
-    /// interpreter rather than a torn-down one.
     pub fn leak(mut self) {
         self.active = false;
     }

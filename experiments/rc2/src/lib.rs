@@ -224,8 +224,11 @@ pub fn serve(options: Options, runtime: tokio::runtime::Runtime, site: Site) -> 
         .checked_mul(slots)
         .filter(|&n| Pool::supports_concurrency(n))
         .ok_or("invalid worker count or total slot capacity")?;
+    // The entire scheduler lives in one PHP request, including idle time.
+    // PHP's execution timer would kill all slots together. The HTTP server
+    // tracks the deadline of each exchange independently.
     let ini = format!(
-        "{ini}\nsession.auto_start=0\n\
+        "{ini}\nmax_execution_time=0\nsession.auto_start=0\n\
                disable_functions=session_start,session_register_shutdown,session_set_save_handler,header,setcookie,setrawcookie\n"
     );
     // SAFETY: single PHP owner, before boot. The C table has static storage.

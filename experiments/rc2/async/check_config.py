@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lab import BIN, HOST, fetch
 
 
-def run(config, enabled, slots, workers=1):
+def run(config, enabled, slots, workers=1, idle=0):
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = sock.getsockname()[1]
@@ -32,6 +32,9 @@ def run(config, enabled, slots, workers=1):
                 time.sleep(.025)
         else:
             raise RuntimeError('Server did not start')
+        if idle:
+            time.sleep(idle)
+            assert proc.poll() is None, 'PHP timer stopped the idle scheduler'
         with ThreadPoolExecutor(20) as pool:
             replies = list(pool.map(lambda _: fetch(port, '/wait'), range(40)))
             assert replies == [(200, body)] * 40
@@ -89,6 +92,10 @@ def main():
             assert result.returncode == 2 and b'--features amphp' in result.stderr, result.stderr
         config.write_text(template.replace('amphp_concurrency = 20', ''))
         run(config, True, 1)
+        for section, setting in [('[php]', 'ini = "max_execution_time=1"'),
+                                 ('[php.directives]', 'max_execution_time = 1')]:
+            config.write_text(template.replace(section, section + '\n' + setting))
+            run(config, True, 20, idle=1.5)
         config.write_text(template.replace('children = 1', 'children = 4')
                           .replace('amphp_concurrency = 20', 'amphp_concurrency = 5'))
         run(config, True, 5, workers=4)

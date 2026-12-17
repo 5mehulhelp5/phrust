@@ -134,9 +134,7 @@ fn fork_one(zygote: u32) -> Option<Role> {
         // makes `fork()` sound and the reason nothing here may start a thread.
         match unsafe { libc::fork() } {
             0 => {
-                // A child orphaned by its zygote can never receive another
-                // request but would hold a full copy of the application.
-                crate::process::die_with_zygote(zygote);
+                crate::process::initialize_child(zygote);
                 return Some(Role::Child);
             }
             -1 => {

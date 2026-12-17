@@ -49,6 +49,8 @@ amphp_concurrency = 2
 
 AMPHP defaults to off. This example requires its scheduler. For a worker you can switch between both drivers, see `experiments/rc2/async/demo.php` and its `phrust.toml`.
 
+The scheduler runs continuously inside one PHP request. Phrust sets `max_execution_time=0` for this driver after applying your settings. Use `server.request_timeout` for HTTP deadlines and give each outgoing operation a timeout. Avoid changing the PHP timer in a handler because it affects every slot.
+
 ## Write a request handler
 
 The complete worker below is `experiments/rc2/async/quote.php`. Phrust boots the script once per worker. The scheduler calls the closure for every request and matches the returned status and JSON body to that request.
