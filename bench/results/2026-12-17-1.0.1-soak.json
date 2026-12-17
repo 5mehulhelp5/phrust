@@ -1,0 +1,210 @@
+{
+  "cycle": {
+    "workers": 4,
+    "limit": 5000,
+    "samples": 959,
+    "start": "2026-12-17T13:17:16.236509+00:00",
+    "measured_seconds": 28800.0,
+    "high_anon_kib": 11584,
+    "warm_anon_kib": 10536,
+    "last_anon_kib": 11540,
+    "growth_kib": 1004,
+    "max_fds": 20,
+    "high_rss_kib": 31924,
+    "high_pss_kib": 21774,
+    "max_swap_pss_kib": 0,
+    "peak_cache_bytes": 2097145,
+    "peak_session_bytes": 67544,
+    "errors": {
+      "request_failures_total": 0,
+      "worker_timeouts_total": 0,
+      "queue_rejections_total": 0,
+      "cache_rejected_sets_total": 0,
+      "sessions_rejected_sets_total": 0
+    },
+    "hourly": [
+      {
+        "hour": 1,
+        "samples": 119,
+        "median_anon_kib": 11216,
+        "max_anon_kib": 11356,
+        "end_requests": 6687612
+      },
+      {
+        "hour": 2,
+        "samples": 120,
+        "median_anon_kib": 11340.0,
+        "max_anon_kib": 11468,
+        "end_requests": 13378342
+      },
+      {
+        "hour": 3,
+        "samples": 120,
+        "median_anon_kib": 11404.0,
+        "max_anon_kib": 11472,
+        "end_requests": 20212630
+      },
+      {
+        "hour": 4,
+        "samples": 120,
+        "median_anon_kib": 11412.0,
+        "max_anon_kib": 11448,
+        "end_requests": 26994963
+      },
+      {
+        "hour": 5,
+        "samples": 119,
+        "median_anon_kib": 11544,
+        "max_anon_kib": 11584,
+        "end_requests": 33795378
+      },
+      {
+        "hour": 6,
+        "samples": 120,
+        "median_anon_kib": 11448.0,
+        "max_anon_kib": 11584,
+        "end_requests": 40423365
+      },
+      {
+        "hour": 7,
+        "samples": 120,
+        "median_anon_kib": 11380.0,
+        "max_anon_kib": 11540,
+        "end_requests": 47122632
+      },
+      {
+        "hour": 8,
+        "samples": 121,
+        "median_anon_kib": 11524,
+        "max_anon_kib": 11540,
+        "end_requests": 53723240
+      }
+    ],
+    "requests": 53723240,
+    "evictions": 53721607,
+    "log_bytes": 535,
+    "final": {
+      "passed": true,
+      "requests": 53723240,
+      "seconds": 28800,
+      "started_utc": "2026-12-17T13:17:16.236509+00:00",
+      "requests_per_child": 5000,
+      "boots": 10747,
+      "evictions": 53721607,
+      "clients": [
+        6724387,
+        6714428,
+        6717804,
+        6716871,
+        6710639,
+        6720335,
+        6712963,
+        6705813
+      ]
+    }
+  },
+  "steady": {
+    "workers": 4,
+    "limit": 0,
+    "samples": 959,
+    "start": "2026-12-17T13:17:16.290302+00:00",
+    "measured_seconds": 28800.0,
+    "high_anon_kib": 11436,
+    "warm_anon_kib": 10432,
+    "last_anon_kib": 11252,
+    "growth_kib": 820,
+    "max_fds": 24,
+    "high_rss_kib": 31528,
+    "high_pss_kib": 28614,
+    "max_swap_pss_kib": 0,
+    "peak_cache_bytes": 2097138,
+    "peak_session_bytes": 67544,
+    "errors": {
+      "request_failures_total": 0,
+      "worker_timeouts_total": 0,
+      "queue_rejections_total": 0,
+      "cache_rejected_sets_total": 0,
+      "sessions_rejected_sets_total": 0
+    },
+    "hourly": [
+      {
+        "hour": 1,
+        "samples": 119,
+        "median_anon_kib": 10908,
+        "max_anon_kib": 11068,
+        "end_requests": 7246653
+      },
+      {
+        "hour": 2,
+        "samples": 120,
+        "median_anon_kib": 11188.0,
+        "max_anon_kib": 11188,
+        "end_requests": 14520287
+      },
+      {
+        "hour": 3,
+        "samples": 120,
+        "median_anon_kib": 11272.0,
+        "max_anon_kib": 11300,
+        "end_requests": 22023865
+      },
+      {
+        "hour": 4,
+        "samples": 120,
+        "median_anon_kib": 11284.0,
+        "max_anon_kib": 11312,
+        "end_requests": 29429218
+      },
+      {
+        "hour": 5,
+        "samples": 119,
+        "median_anon_kib": 11264,
+        "max_anon_kib": 11288,
+        "end_requests": 36919612
+      },
+      {
+        "hour": 6,
+        "samples": 120,
+        "median_anon_kib": 11292.0,
+        "max_anon_kib": 11344,
+        "end_requests": 44131000
+      },
+      {
+        "hour": 7,
+        "samples": 120,
+        "median_anon_kib": 11300.0,
+        "max_anon_kib": 11320,
+        "end_requests": 51454944
+      },
+      {
+        "hour": 8,
+        "samples": 121,
+        "median_anon_kib": 11320,
+        "max_anon_kib": 11436,
+        "end_requests": 58653542
+      }
+    ],
+    "requests": 58653542,
+    "evictions": 58651909,
+    "log_bytes": 535,
+    "final": {
+      "passed": true,
+      "requests": 58653542,
+      "seconds": 28800,
+      "started_utc": "2026-12-17T13:17:16.290302+00:00",
+      "requests_per_child": 0,
+      "boots": 4,
+      "evictions": 58651909,
+      "clients": [
+        7333115,
+        7335052,
+        7338391,
+        7329275,
+        7336709,
+        7334416,
+        7319586,
+        7326998
+      ]
+    }
+  }
+}

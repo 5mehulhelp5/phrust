@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 (2026-12-17)
 
 - Clear stale PHP diagnostics between warm requests, rebuild lazy globals
   and restore bootstrap settings after per-directory overrides.
@@ -16,7 +16,10 @@
 - Keep the experimental AMPHP scheduler alive across idle periods when a PHP
   execution timer is configured.
 
-See the [1.0.1 review and verification notes](docs/1.0.1.md).
+Update the runtime before the Laravel adapter. Roll back the adapter first.
+Both eight-hour tests passed with 112,376,782 requests combined. Throughput
+in the longer framework comparisons fell by about 0.25%. See the
+[1.0.1 measurements and verification notes](docs/1.0.1.md#release-checks).
 
 ## 1.0.0 (2026-12-17)
 
