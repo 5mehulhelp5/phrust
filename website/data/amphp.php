@@ -14,7 +14,7 @@ return [
         ],
         'build' => [
             'Build the experimental driver',
-            'This driver requires a source checkout containing `experiments/rc2/async`. The public installer ships RC1. Run the following from the repository root in a Rust build environment with embedded PHP 8.5 ZTS, matching PHP headers and Composer using PHP 8.5.',
+            'This driver requires a source checkout containing `experiments/rc2/async`. The public installer omits the experimental driver. Run the following from the repository root in a Rust build environment with embedded PHP 8.5 ZTS, matching PHP headers and Composer using PHP 8.5.',
             ['Shell', <<<'SH'
 composer install --working-dir=experiments/rc2/async \
   --no-dev --no-plugins --no-scripts

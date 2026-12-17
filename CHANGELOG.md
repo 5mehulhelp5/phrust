@@ -1,10 +1,9 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-17)
 
 - Verify the packaged Linux binary in CI with HTTPS installer, rollback,
-  Chromium, PHP lifecycle and scheduled cache tests. The installer remains
-  on the published release until the new archive is available.
+  Chromium, PHP lifecycle and scheduled cache tests.
 - Add the experimental AMPHP scheduler for stateless handlers. Source builds
   can enable it explicitly with `--features amphp`. It is off by default.
 - Select CGI or native worker callbacks with `pool.request_format`,

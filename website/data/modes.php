@@ -43,7 +43,7 @@ return [
         ],
         'method'=>[
             'How we measured',
-            'On 16 December 2026 we ran the same local Phrust 1.0.0-rc2 preview build with four PHP 8.5.13 ZTS workers and OPcache on an Intel Core Ultra 7 265K. The installer still ships RC1. Each row uses the median of three measured runs per route. Compare modes within a column because the workloads and resource limits differ.',
+            'On 16 December 2026 we ran the same local Phrust 1.0.0-rc2 preview build with four PHP 8.5.13 ZTS workers and OPcache on an Intel Core Ultra 7 265K. Each row uses the median of three measured runs per route. Compare modes within a column because the workloads and resource limits differ.',
             'Request-cycle rebuilds the app on each request. Process workers reuse the app in four separate PHP processes. In-process workers use four PHP threads inside Phrust. AMPHP uses those four threads with the selected number of slots per thread.',
             'Magento ran in a private copy with 436 products and a four-CPU quota shared by the server, database, Redis, search service and clients. Each round rotated both mode and page order. We restarted the server for each mode and warmed each page for two seconds before timing five seconds plus outstanding requests. Each response had to pass status, title, page content and guest session checks.',
             'For Symfony and Laravel we pinned Phrust to CPUs 0–3, the HTTP service to 4–5, MariaDB to 6–7 and the oha client to 8–15. We disabled JIT, rotated mode order and alternated framework order. Each sample started a fresh server. Each JSON run used 0.6 seconds of warmup and three seconds of load plus time to finish outstanding requests.',

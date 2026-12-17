@@ -12,7 +12,7 @@ This helps when waiting for a service dominates the request. A blocking PDO quer
 
 ## Build the experimental driver
 
-This driver requires a source checkout containing `experiments/rc2/async`. The public installer ships RC1. Run the following from the repository root in a Rust build environment with embedded PHP 8.5 ZTS, matching PHP headers and Composer using PHP 8.5.
+This driver requires a source checkout containing `experiments/rc2/async`. The public installer omits the experimental driver. Run the following from the repository root in a Rust build environment with embedded PHP 8.5 ZTS, matching PHP headers and Composer using PHP 8.5.
 
 ```bash
 composer install --working-dir=experiments/rc2/async \

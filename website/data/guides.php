@@ -3,7 +3,7 @@
 return [
     '/docs' => [
         'title' => 'Quick start',
-        'lead' => 'These guides cover Phrust '.VERSION.' in development. The Linux x86-64 installer ships '.INSTALL_VERSION.' with PHP 8.5.13 ZTS. Experimental AMPHP requires a build with the optional feature.',
+        'lead' => 'These guides cover Phrust '.VERSION.'. The Linux x86-64 installer ships '.INSTALL_VERSION.' with PHP 8.5.13 ZTS. Experimental AMPHP requires a build with the optional feature.',
         'sections' => [
             'install' => [
                 'Install Phrust',

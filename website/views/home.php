@@ -1,7 +1,7 @@
 <section class="hero">
   <div class="wrap hero-inner">
     <div class="intro">
-      <div class="eyebrow release"><span><?= VERSION ?></span> In development <i></i> MIT license</div>
+      <div class="eyebrow release"><span><?= VERSION ?></span> Stable release <i></i> MIT license</div>
       <h1>The PHP server<br>built in <em>Rust.</em></h1>
       <p>Phrust embeds PHP in a Rust HTTP server. Run your app unchanged, or boot it once and keep it warm between requests.</p>
       <div class="actions">
