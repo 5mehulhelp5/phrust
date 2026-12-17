@@ -2,6 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <?php if (in_array(strtolower($_SERVER['HTTP_HOST'] ?? ''), ['phrust.dev', 'phrust.dev:443'], true)): ?>
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-PMV7S4MV"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
+  <?php endif ?>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= h($title) ?></title>
   <meta name="description" content="<?= h($description) ?>">

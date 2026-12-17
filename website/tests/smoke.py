@@ -19,6 +19,7 @@ from agents import check_agents
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8197').rstrip('/')
 ORIGIN = 'https://phrust.dev'
+GTM = 'https://www.googletagmanager.com/gtm.js?id=GTM-PMV7S4MV'
 USER_AGENT = 'Phrust-Site-Checks (+https://github.com/jakwinkler/phrust)'
 
 
@@ -55,7 +56,9 @@ class Page(HTMLParser):
             self.ids.add(info['id'])
         if tag == 'a' and 'href' in info:
             self.links.append(info['href'])
-        if tag in ('img', 'script') and 'src' in info:
+        if tag == 'script' and info.get('src') == GTM:
+            assert 'async' in info
+        elif tag in ('img', 'script') and 'src' in info:
             self.assets.add(info['src'])
         if tag == 'link' and info.get('rel') in ('stylesheet', 'preload', 'icon'):
             self.assets.add(info['href'])
@@ -68,6 +71,14 @@ def check_pages():
     urls = [urlsplit(url).path for url in locations]
     assert len(set(urls)) == len(urls) and '/search' not in urls
     pages = {url: Page(url) for url in [*urls, '/search']}
+    # Render the production host in CI without sending test traffic to Google.
+    for path in ('/', '/docs', '/benchmarks'):
+        request = Request(BASE + path, headers={'Host': 'phrust.dev', 'User-Agent': USER_AGENT})
+        with urlopen(request, timeout=6) as response:
+            head = response.read().decode().split('</head>', 1)[0]
+        assert head.count(GTM) == 1 and head.count("gtag('js', new Date());") == 1, path
+        if urlsplit(BASE).hostname == '127.0.0.1':
+            assert GTM not in pages[path].body, path
     assert {'/', '/docs', '/benchmarks', '/testing', '/agents', '/about', '/compare'} <= pages.keys()
     assert {'/about', '/compare'} <= set(pages['/'].links)
     assert 'https://github.com/jakwinkler/phrust' in pages['/'].links
