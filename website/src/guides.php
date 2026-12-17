@@ -84,6 +84,7 @@ function benchmarkMarkdown(array $report): string
     return $text."\n[All rounds](".ORIGIN."/benchmarks.json) · [CSV](".ORIGIN."/benchmarks.csv)"
         ." · [Results and isolation](".$report['source'].") · [Method](".REPO."/blob/HEAD/docs/benchmark-method.md)"
         ." · [History](".REPO."/blob/HEAD/docs/benchmark-history.md)\n"
+        ."\n[1.0.1 vs 1.0.0 and worker soak tests](".REPO."/blob/HEAD/docs/1.0.1.md#release-checks)\n"
         ."\n[24-hour emCube soak and separate Chromium checks](".ORIGIN."/benchmarks/emcube.md)\n"
         ."\n[Eight-hour Phrust worker and cache soak test](".ORIGIN."/benchmarks/soak.md)\n"
         ."\n[RC2 throughput by mode](".ORIGIN."/benchmarks/modes.md)\n";

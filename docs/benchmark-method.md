@@ -1,5 +1,42 @@
 # Reproduce the worker comparison
 
+## Compare the 1.0.0 and 1.0.1 packages
+
+Use a disposable Linux x86-64 checkout with Python 3.11+, PHP 8.5 CLI,
+Composer, `taskset` and oha 1.14.0. Unpack each verified release archive
+in its own directory. The test copies the fixtures, prepares production
+caches and checks the response body and worker counters around each sample.
+The framework versions can change when Composer resolves dependencies.
+Compare the lockfile and worker hashes in `report.json` before pooling results.
+
+```bash
+bash tests/setup-apps.sh
+python3 -B bench/release_compare.py \
+  --baseline target/1.0.0/phrust --candidate target/1.0.1/phrust \
+  --fixtures apps --php php --oha bench/bin/oha \
+  --frankenphp bench/bin/frankenphp \
+  --server-cpus 0-7 --client-cpus 8-19 --out target/comparison
+```
+
+Choose disjoint CPU sets available on your machine and a fresh output directory.
+Use `--check` for a short validation run. For the longer comparison, omit
+`--frankenphp bench/bin/frankenphp` and add `--seconds 60`. The output
+includes the raw oha samples, `report.json` and `runs.csv`.
+The three-server run uses the original FrankenPHP
+and oha binaries identified [below](#prepare-a-repeat-run).
+
+Each server keeps four workers warm. The load generator sends HTTP/1.1
+requests over 64 persistent connections to one server at a time. After
+warmup, each route runs for six rounds with the server order rotated
+through all permutations. Each sample lasts 10 seconds by default.
+Take each metric's median independently.
+The harness divides server process CPU time from Linux `/proc` by completed
+requests. It samples proportional set size (PSS) after each run while the
+other servers remain resident. Shared pages count proportionally. Hardware
+cycle counters were unavailable for this comparison.
+
+## RC1 comparison
+
 The [RC1 results](benchmarks.md) cover one Phrust process with four
 PHP threads and one FrankenPHP process with four workers. The older
 [process-worker experiment](benchmark-history.md#phrust-against-frankenphp)

@@ -1,11 +1,15 @@
 # Phrust vs FrankenPHP
 
+For the [1.0.1 release checks](1.0.1.md#release-checks), compare Phrust
+with 1.0.0 on matching PHP 8.5.13 packages. The three-server comparison
+there uses a different PHP patch for FrankenPHP.
+
 For RC2, see [Magento, Symfony and Laravel by mode](rc2-modes.md),
 the [native worker comparison](rc2-workers.md) and
 [experimental AMPHP results](rc2-multi.md). The AMPHP study uses different
 routes and includes a deliberate HTTP wait. Compare configurations within each study.
 
-**Phrust served 4.1% more requests per second on Symfony and 3.1% more on
+**In RC1, Phrust served 4.1% more requests per second on Symfony and 3.1% more on
 Laravel.** It used 12.7% and 10.5% fewer CPU cycles per request, respectively.
 The Laravel throughput ranges overlapped.
 

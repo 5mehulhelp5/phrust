@@ -88,7 +88,7 @@ def check_pages():
         assert '/benchmarks/modes' in pages[location].links
     docs = 'https://github.com/jakwinkler/phrust/blob/HEAD/docs/'
     markdown = get('/benchmarks.md', 'text/markdown').decode()
-    for guide in ('benchmark-method.md', 'benchmark-history.md'):
+    for guide in ('benchmark-method.md', 'benchmark-history.md', '1.0.1.md#release-checks'):
         assert docs + guide in pages['/benchmarks'].links
         assert docs + guide in markdown
     assert any(link.startswith(docs + 'benchmark-history.md#') for link in pages['/about'].links)

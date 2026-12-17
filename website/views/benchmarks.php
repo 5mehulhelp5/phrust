@@ -2,6 +2,7 @@
   <div class="eyebrow">RC1 performance <i></i> <?= h($report['date']) ?></div>
   <h1>Worker benchmarks</h1>
   <p class="lead">Phrust’s in-process workers served 4.1% more requests per second on Symfony and 3.1% more on Laravel than FrankenPHP workers. Each result is the median of five 10-second runs after warmup. The Laravel throughput ranges overlapped.</p>
+  <?= plainLink(REPO.'/blob/HEAD/docs/1.0.1.md#release-checks','1.0.1 · Compare with 1.0.0 and review the worker soak tests','up') ?>
   <?= plainLink('/benchmarks/modes','RC2 · Magento with FPC off, plus Symfony and Laravel with AMPHP') ?>
   <div class="lab-grid">
     <section class="chart-card">
